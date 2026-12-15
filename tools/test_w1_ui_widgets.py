@@ -23,6 +23,22 @@ for forced in ("ASCOLTA_LOOK", "ASCOLTA_DISPLAY"):
     os.environ.pop(forced, None)
 
 SCRATCH = Path(tempfile.mkdtemp(prefix="ascolta_w1_widgets_"))
+
+
+def _remove_scratch() -> None:
+    import logging
+    import shutil
+
+    import faulthandler
+
+    faulthandler.disable()  # it holds native_crash.log open inside the scratch folder
+    logging.shutdown()  # close any log file kept inside the scratch folder first
+    shutil.rmtree(SCRATCH, ignore_errors=True)
+
+
+import atexit  # noqa: E402
+
+atexit.register(_remove_scratch)
 os.environ["USERPROFILE"] = str(SCRATCH / "profile")
 
 from ascolta import paths  # noqa: E402
