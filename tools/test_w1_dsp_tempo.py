@@ -195,15 +195,19 @@ def test_tempo() -> None:
     moved = settle(holder, pulse_train(97.0), times=30).bpm
     check("sustained new evidence does move it", abs(moved - 97.0) < 2.0, f"{moved:.1f}")
 
-    # [FX-1] The envelope grows for 12 s; the running evidence must grow with it.
+    # [FX-1] The envelope grows for 12 s; the running evidence must grow with it. The odd
+    # frame has to arrive while the envelope is still growing (a longer frame than any
+    # before it), because that is the case where the evidence used to be thrown away.
     growing = TempoAnalyzer(FRAME_RATE)
     full = pulse_train(120.0)
-    for size in range(400, 1125, 100):
+    for size in range(400, 800, 100):
         growing.analyse(full[:size])
-    first = growing.analyse(full).bpm
-    after_one = growing.analyse(pulse_train(97.0)).bpm
-    check("[FX-1] one frame of different evidence does not move a reading that was built "
-          "up while the envelope was still growing",
+    first = growing.analyse(full[:800]).bpm
+    odd = pulse_train(97.0, seconds=900 / FRAME_RATE)
+    assert odd.size > 800
+    after_one = growing.analyse(odd).bpm
+    check("[FX-1] one longer frame of different evidence does not move a reading that is "
+          "still being built up while the envelope grows",
           abs(first - 120.0) < 2.0 and abs(after_one - 120.0) < 2.0,
           f"{first:.1f} then {after_one:.1f}")
 
