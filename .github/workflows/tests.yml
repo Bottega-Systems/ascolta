@@ -78,6 +78,20 @@ jobs:
         run: python tools/test_splash.py
         env: { QT_QPA_PLATFORM: offscreen, ASCOLTA_NO_TOUR: "1" }
 
+      # Every test written for the review's first wave. A loop rather than a step each,
+      # so a new tools/test_w1_*.py file is picked up without touching this file; it
+      # runs them all and fails if any one did.
+      - name: Wave-1 tests
+        shell: bash
+        run: |
+          failed=0
+          for f in tools/test_w1_*.py; do
+            echo "=== $f"
+            python "$f" || { echo "FAILED: $f"; failed=1; }
+          done
+          exit $failed
+        env: { QT_QPA_PLATFORM: offscreen, ASCOLTA_NO_TOUR: "1" }
+
       - name: The bundle check's own rules
         run: python tools/test_check_bundle.py
 
