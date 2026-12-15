@@ -30,15 +30,15 @@ from .filters import PercussiveSplitter, log_band_matrix, maximum_filter_1d
 SWITCH_MARGIN = 1.25
 
 #: A band whose percussive energy is this small a fraction of the loudest band's total
-#: energy is leakage and rounding residue, not a drum. Whitening divides every band by
+#: energy (about -50 dB) is leakage and rounding residue, not a drum. Whitening divides every band by
 #: its own running maximum, which would otherwise scale that residue up to full size.
-WHITEN_FLOOR = 3e-2
+WHITEN_FLOOR = 3e-3
 
 #: The tallest onset in the envelope has to reach this, or there is nothing to time. A
-#: real drum hit scores about 200; a steady tone or a held chord leaves residue under 3.
+#: real drum hit scores about 200; a steady tone or a held chord leaves residue under 12.
 #: The estimator rescales the envelope to 1.0, so without this floor it finds a "pulse"
 #: in that residue and reports it with full confidence.
-MIN_ONSET_PEAK = 5.0
+MIN_ONSET_PEAK = 20.0
 
 
 @dataclass
@@ -190,11 +190,16 @@ class TempoAnalyzer:
             return self._last
 
         # Blend this frame's evidence into the running one.
-        if self._accumulated is None or self._accumulated.size != current.size:
+        # The envelope grows for its first 12 s and the autocorrelation grows with it.
+        # The evidence so far still describes the same lags, so keep it: restarting here
+        # would make every reading in that stretch a fresh single-shot estimate.
+        if self._accumulated is None:
             self._accumulated = current.copy()
         else:
-            self._accumulated *= 0.78
-            self._accumulated += 0.22 * current
+            shared = min(self._accumulated.size, current.size)
+            blended = current.copy()
+            blended[:shared] = 0.78 * self._accumulated[:shared] + 0.22 * current[:shared]
+            self._accumulated = blended
         self._observations += 1
         autocorr = self._accumulated
 

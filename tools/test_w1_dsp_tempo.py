@@ -99,6 +99,31 @@ def test_onsets() -> None:
     check("a broadband burst after silence is a strong onset", hit > 10.0, f"{hit:.1f}")
     after = [tracker.push(silence) for _ in range(4)]
     check("the frames after the burst are not onsets", max(after) < 0.05 * hit, f"{max(after):.2f}")
+    check("an onset strength is never negative, whatever the frame does",
+          min(after) >= 0.0 and all(v >= 0.0 for v in tracker.envelope))
+
+    # Whitening: a soft hi-hat 0.5 s after a loud kick still counts, and a slow swell
+    # does not. The kick sits low and the hat high, so they are different bands.
+    levels = np.random.default_rng(2)
+    rate = RATE
+    drums = np.zeros(2048 + 512 * 120, dtype=np.float32)
+    k = np.arange(1500)
+    kick_at, hat_at = 600 + 5120, 600 + 5120 + 47 * 512
+    drums[kick_at:kick_at + 1500] += (0.8 * np.sin(2 * np.pi * 80 * k / rate)
+                                      * np.exp(-k / 500)).astype(np.float32)
+    hat = np.diff(levels.standard_normal(300) * np.exp(-np.arange(300) / 60), prepend=0.0)
+    drums[hat_at:hat_at + 300] += (0.2 * hat).astype(np.float32)
+    kit = OnsetTracker(rate)
+    scores = np.array([kit.push(drums[i * 512: i * 512 + 2048]) for i in range(110)])
+    kick_hit, hat_hit = float(scores[8:22].max()), float(scores[55:75].max())
+    check("a hat 12 dB under the kick, half a second later, scores at least a quarter of it",
+          hat_hit >= 0.25 * kick_hit, f"kick {kick_hit:.0f}, hat {hat_hit:.0f}")
+    swell = (np.linspace(0.01, 0.5, 2048 + 512 * 300)
+             * np.sin(2 * np.pi * 440.0 * np.arange(2048 + 512 * 300) / rate)).astype(np.float32)
+    ramp = OnsetTracker(rate)
+    ramped = [ramp.push(swell[i * 512: i * 512 + 2048]) for i in range(300)]
+    check("a slow swell of one tone gives next to no onsets",
+          max(ramped[60:]) < 0.02 * hit, f"up to {max(ramped[60:]):.2f}")
 
     steady = OnsetTracker(RATE)
     t = np.arange(2048 + 512 * 60) / RATE
@@ -170,6 +195,18 @@ def test_tempo() -> None:
     moved = settle(holder, pulse_train(97.0), times=30).bpm
     check("sustained new evidence does move it", abs(moved - 97.0) < 2.0, f"{moved:.1f}")
 
+    # [FX-1] The envelope grows for 12 s; the running evidence must grow with it.
+    growing = TempoAnalyzer(FRAME_RATE)
+    full = pulse_train(120.0)
+    for size in range(400, 1125, 100):
+        growing.analyse(full[:size])
+    first = growing.analyse(full).bpm
+    after_one = growing.analyse(pulse_train(97.0)).bpm
+    check("[FX-1] one frame of different evidence does not move a reading that was built "
+          "up while the envelope was still growing",
+          abs(first - 120.0) < 2.0 and abs(after_one - 120.0) < 2.0,
+          f"{first:.1f} then {after_one:.1f}")
+
     analyzer.reset()
     check("reset() clears the estimate and the accumulated evidence",
           analyzer.last.bpm == 0.0 and analyzer._accumulated is None)
@@ -177,6 +214,40 @@ def test_tempo() -> None:
     other_rate = settle(TempoAnalyzer(96000 / 512.0), pulse_train(120.0, frame_rate=96000 / 512.0)).bpm
     check("the answer does not depend on the frame rate (96 kHz stream)",
           abs(other_rate - 120.0) < 2.0, f"{other_rate:.1f}")
+
+
+def test_hold() -> None:
+    """The hold rule on crafted scores: a rival has to win by SWITCH_MARGIN (25%)."""
+    print("hold rule")
+    standing, rival = 47, 56  # lags: about 120 and 100 BPM
+    plan = {"a": 1.0, "b": 0.5}
+    real_salience, real_prior, real_comb = (tempo_module._metrical_salience,
+                                            tempo_module._tempo_prior, tempo_module._comb_score)
+
+    def salience(autocorr, lags):
+        return np.where(lags == standing, plan["a"], np.where(lags == rival, plan["b"], 0.0))
+
+    tempo_module._metrical_salience = salience
+    tempo_module._tempo_prior = lambda bpms, preferred: np.ones_like(bpms)
+    tempo_module._comb_score = lambda signal, period: 1.0
+    try:
+        analyzer = TempoAnalyzer(FRAME_RATE)
+        envelope = pulse_train(120.0)
+        # Both lags need something to refine against: use a train with both periods.
+        envelope = np.maximum(envelope, pulse_train(100.4))
+        read = [analyzer.analyse(envelope).bpm]
+        plan.update(a=0.85, b=1.0)  # the rival is 1.18 times better: under the margin
+        read.append(analyzer.analyse(envelope).bpm)
+        plan.update(a=0.7, b=1.0)  # 1.43 times better: over it
+        read.append(analyzer.analyse(envelope).bpm)
+    finally:
+        (tempo_module._metrical_salience, tempo_module._tempo_prior,
+         tempo_module._comb_score) = real_salience, real_prior, real_comb
+    check("the first reading is the better-scoring candidate (about 120)",
+          abs(read[0] - 120.0) < 3.0, f"{read[0]:.1f}")
+    check("a rival 18% better does not displace the standing answer",
+          abs(read[1] - 120.0) < 3.0, f"{read[1]:.1f}")
+    check("a rival 43% better does", abs(read[2] - 100.4) < 3.0, f"{read[2]:.1f}")
 
 
 def audio_tempo(audio: np.ndarray) -> TempoEstimate:
@@ -315,6 +386,7 @@ def test_helpers() -> None:
 def main() -> int:
     test_onsets()
     test_tempo()
+    test_hold()
     test_end_to_end()
     test_helpers()
     return finish()
