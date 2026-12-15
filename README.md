@@ -12,6 +12,12 @@ By **Analog Coyote**. Free and open source. If it is useful to you, you can
 ![python](https://img.shields.io/badge/python-3.11-4a9b6e.svg)
 ![licence](https://img.shields.io/badge/licence-MIT-4f7ec9.svg)
 
+![Ascolta's tuning scope in the dark notte look: a glowing star of notes on a circle of pitch classes, with the key, tempo, chord and notes in green LED digits](docs/screenshots/scope-notte.png)
+
+![The spectrum bars in the light giorno look: amber dot-matrix bars from 25 Hz to 20 kHz, with the key, tempo, chord and notes below](docs/screenshots/bars-giorno.png)
+
+*The tuning scope in the dark* notte *look, and the spectrum bars in the light* giorno *look. Takes and audio in these shots are made up.*
+
 ---
 
 ## What it does
