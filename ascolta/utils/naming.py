@@ -45,7 +45,7 @@ def validate_template(template: str) -> str | None:
         rendered = template.format(**fields)
     except KeyError as exc:
         return f"Unknown field {exc}. Available: {', '.join(TEMPLATE_FIELDS)}"
-    except (IndexError, ValueError) as exc:
+    except Exception as exc:  # IndexError, ValueError, and {date.year} or {name[x]}
         return f"Malformed template: {exc}"
     if not sanitize(rendered, ""):
         return "Template produces an empty filename."

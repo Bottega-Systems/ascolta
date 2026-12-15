@@ -28,7 +28,7 @@ def load(path: Path, default: Any = None) -> Any:
             if candidate != path:
                 log.warning("Recovered %s from backup", path.name)
             return data
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError) as exc:  # ValueError: bad JSON and bad UTF-8 alike
             log.error("Could not read %s: %s", candidate, exc)
     return default
 

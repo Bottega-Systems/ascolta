@@ -96,7 +96,7 @@ def test_jsonstore() -> None:
     jsonstore.save(target, {"generation": 2})
     bak = target.with_suffix(".json.bak")
     check("the previous generation is kept as .bak",
-          json.loads(bak.read_text(encoding="utf-8")) == data)
+          bak.exists() and json.loads(bak.read_text(encoding="utf-8")) == data)
     leftovers = [p.name for p in target.parent.iterdir() if p.suffix == ".tmp"]
     check("no temporary files are left behind", not leftovers, str(leftovers))
 
@@ -119,8 +119,11 @@ def test_jsonstore() -> None:
         result, detail = jsonstore.load(binary, default="DEFAULT"), ""
     except Exception as exc:  # noqa: BLE001
         result, detail = None, f"{type(exc).__name__}: {exc}"
-    check_known("a file of invalid UTF-8 reads as unreadable, not an exception",
-                result == "DEFAULT", "O-01", detail)
+    check("[O-01] a file of invalid UTF-8 reads as unreadable, not an exception",
+          result == "DEFAULT", detail)
+    binary.with_suffix(".json.bak").write_text('{"from": "backup"}', encoding="utf-8")
+    check("[O-01] ... and a good .bak beside it is used",
+          jsonstore.load(binary, default="DEFAULT") == {"from": "backup"})
 
 
 def test_settings_basics() -> None:
@@ -254,55 +257,90 @@ def test_settings_hostile_files() -> None:
 
     m, detail = load_or_error(settings_from(None, raw='{"version":4,"settings":'
                                                       '{"audio":{"sample_rate":1e999}}}'))
-    check_known("an infinite number in the file loads as the default, not a crash",
-                m is not None and m.audio.sample_rate == 48000, "O-02", detail)
+    check("[O-02] an infinite number in the file loads as the default, not a crash",
+          m is not None and m.audio.sample_rate == 48000, detail)
+    m, detail = load_or_error(settings_from(None, raw='{"version":1e999,"settings":{}}'))
+    check("[OX-03] an infinite schema version loads defaults, not a crash",
+          m is not None, detail)
 
     m, detail = load_or_error(settings_from(None, raw=b"\xff\xfe{\"version\": 4}"))
-    check_known("a settings file of invalid UTF-8 loads defaults, not a crash",
-                m is not None, "O-01", detail)
+    check("[O-01] a settings file of invalid UTF-8 loads defaults, not a crash",
+          m is not None and m.settings == Settings(), detail)
 
     for template in ("{date.year}", "{name[x]}"):
         m, detail = load_or_error(settings_from(v4(library={"filename_template": template})))
-        check_known(f"template {template!r} in the file is reset, not a launch crash",
-                    m is not None and m.library.filename_template == naming.DEFAULT_TEMPLATE,
-                    "O-03", detail)
+        check(f"[O-03] template {template!r} in the file is reset, not a launch crash",
+              m is not None and m.library.filename_template == naming.DEFAULT_TEMPLATE, detail)
 
     m, detail = load_or_error(settings_from(v4(ui={"window_x": "abc", "window_y": [1]})))
-    check_known("a window position that isn't a number is dropped (it reaches QSize)",
-                m is not None and m.ui.window_x is None and m.ui.window_y is None, "O-04",
-                f"window_x={m.ui.window_x!r}" if m else detail)
+    check("[O-04] a window position that isn't a number is dropped (it reaches QSize)",
+          m is not None and m.ui.window_x is None and m.ui.window_y is None,
+          f"window_x={m.ui.window_x!r}" if m else detail)
+    m, detail = load_or_error(settings_from(v4(ui={"window_x": 10**12, "window_y": 5})))
+    check("[OX-02] a window position too big for Qt is dropped too",
+          m is not None and m.ui.window_x is None, f"window_x={m.ui.window_x!r}" if m else detail)
+    m, detail = load_or_error(settings_from(v4(ui={"window_x": 120.0, "window_y": -8})))
+    check("a sensible position is kept", m is not None and (m.ui.window_x, m.ui.window_y) == (120, -8))
 
     m, detail = load_or_error(settings_from(None, raw='{"version":4,"settings":{"audio":'
                                                       '{"preamp_db":NaN},"analysis":'
                                                       '{"tuning_reference":NaN}}}'))
-    check_known("NaN gain in the file means the default 0 dB, not +12 dB",
-                m is not None and m.audio.preamp_db == 0.0, "O-05",
-                f"preamp_db={m.audio.preamp_db}" if m else detail)
-    check_known("NaN tuning in the file means 440 Hz",
-                m is not None and m.analysis.tuning_reference == 440.0, "O-05",
-                f"tuning={m.analysis.tuning_reference}" if m else detail)
+    check("[O-05] NaN gain in the file means the default 0 dB, not +12 dB",
+          m is not None and m.audio.preamp_db == 0.0,
+          f"preamp_db={m.audio.preamp_db}" if m else detail)
+    check("[O-05] NaN tuning in the file means 440 Hz",
+          m is not None and m.analysis.tuning_reference == 440.0,
+          f"tuning={m.analysis.tuning_reference}" if m else detail)
+    m, detail = load_or_error(settings_from(None, raw='{"version":4,"settings":{"audio":'
+                                                      '{"preamp_db":Infinity}}}'))
+    check("[O-05] an infinite gain is the default too, not the +12 dB ceiling",
+          m is not None and m.audio.preamp_db == 0.0, detail)
+
+    m, detail = load_or_error(settings_from(v4(audio={"sample_rate": True, "channels": True,
+                                                      "block_size": True},
+                                               analysis={"fft_size": True})))
+    check("[OX-04] true and false in a whole-number field are ignored, not read as 1 and 0",
+          m is not None and (m.audio.sample_rate, m.audio.channels, m.audio.block_size,
+                             m.analysis.fft_size) == (48000, 2, 1024, 4096),
+          str((m.audio.sample_rate, m.audio.channels, m.audio.block_size,
+               m.analysis.fft_size)) if m else detail)
 
     m = SettingsManager(path=settings_from(v4(analysis={"spectrum_floor_db": 50,
                                                         "chord_sensitivity": 99})))
-    check_known("spectrum floor and chord sensitivity are kept in range on load",
-                -120 <= m.analysis.spectrum_floor_db <= -30
-                and 0.0 <= m.analysis.chord_sensitivity <= 1.0, "O-06",
-                f"floor={m.analysis.spectrum_floor_db} "
-                f"sensitivity={m.analysis.chord_sensitivity}")
+    check("[O-06] spectrum floor, ceiling and chord sensitivity are kept in range on load",
+          -120 <= m.analysis.spectrum_floor_db <= -30
+          and m.analysis.spectrum_floor_db < m.analysis.spectrum_ceiling_db <= 12
+          and 0.0 <= m.analysis.chord_sensitivity <= 1.0,
+          f"floor={m.analysis.spectrum_floor_db} ceiling={m.analysis.spectrum_ceiling_db} "
+          f"sensitivity={m.analysis.chord_sensitivity}")
 
     m = SettingsManager(path=settings_from(v4(analysis={"spectrum_low": 8000,
                                                         "spectrum_high": 100})))
-    check_known("spectrum_high never passes its own 24 kHz cap",
-                m.analysis.spectrum_high <= 24000.0, "O-07",
-                f"spectrum_high={m.analysis.spectrum_high}")
+    check("[O-07] spectrum_high never passes its own 24 kHz cap, and keeps two octaves",
+          m.analysis.spectrum_high <= 24000.0
+          and m.analysis.spectrum_high >= 4 * m.analysis.spectrum_low,
+          f"low={m.analysis.spectrum_low} high={m.analysis.spectrum_high}")
 
     m = SettingsManager(path=settings_from(v4(audio={"exclusive_mode": "false"})))
-    check_known("the text 'false' does not switch a setting on",
-                m.audio.exclusive_mode is False, "O-08", f"{m.audio.exclusive_mode!r}")
+    check("[O-08] the text 'false' does not switch a setting on",
+          m.audio.exclusive_mode is False, f"{m.audio.exclusive_mode!r}")
+    m = SettingsManager(path=settings_from(v4(audio={"exclusive_mode": "true"},
+                                              ui={"splash": 0, "ghost_segments": "maybe"})))
+    check("[O-08] 'true' and 0 are read as what they say, and a word that is neither is ignored",
+          m.audio.exclusive_mode is True and m.ui.splash is False and m.ui.ghost_segments is True)
 
 
 def test_hotkeys() -> None:
     print("hotkeys")
+    clash = SettingsManager(path=settings_from(v4(hotkeys={"record": "F9", "catch": "F9"})))
+    check("a clash read from a file sends the later action back to its default",
+          (clash.hotkeys.record, clash.hotkeys.catch) == ("F9", HotkeySettings().catch))
+    taken = SettingsManager(path=settings_from(v4(hotkeys={"catch": HotkeySettings().record,
+                                                           "record": HotkeySettings().record})))
+    check("... and to no key at all when that default is taken too",
+          taken.hotkeys.record == HotkeySettings().record
+          and taken.hotkeys.catch in ("", HotkeySettings().catch)
+          and taken.hotkeys.catch != taken.hotkeys.record)
     check("one spelling per key: modifier order, case and spaces don't count",
           _key_id("Ctrl+Shift+R") == _key_id(" shift + ctrl + r ") == "ctrl+shift+r")
     check("the plus key itself", _key_id("Ctrl++") == "ctrl++" and _key_id("+") == "+",
@@ -363,8 +401,8 @@ def test_naming() -> None:
             result, detail = naming.validate_template(template), ""
         except Exception as exc:  # noqa: BLE001
             result, detail = None, f"{type(exc).__name__}: {exc}"
-        check_known(f"validate_template({template!r}) returns a message, never raises",
-                    isinstance(result, str), "O-03", detail)
+        check(f"[O-03] validate_template({template!r}) returns a message, never raises",
+              isinstance(result, str), detail)
 
     now = datetime(2026, 3, 4, 5, 6, 7)
     rendered = naming.render_template(
@@ -380,6 +418,8 @@ def test_naming() -> None:
     check("unique_path adds the dot and creates the folder",
           first == folder / "take.wav" and folder.is_dir())
     first.write_bytes(b"")
+    check("unique_path with only take.wav present gives take_2.wav",
+          naming.unique_path(folder, "take", ".wav") == folder / "take_2.wav")
     (folder / "take_2.wav").write_bytes(b"")
     check("unique_path skips taken names", naming.unique_path(folder, "take", ".wav")
           == folder / "take_3.wav")

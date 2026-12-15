@@ -99,9 +99,10 @@ def test_entry() -> None:
     check("format_size units",
           [format_size(v) for v in (0, 1023, 1024, 5 * 1024**2, 3 * 1024**3, 2 * 1024**4)]
           == ["0 B", "1023 B", "1.0 KB", "5.0 MB", "3.0 GB", "2.0 TB"])
-    check_known("format_size never shows 1024 of a unit",
-                format_size(1024**2 - 1) == "1.0 MB" and format_size(1023.7) == "1.0 KB",
-                "O-09", f"{format_size(1024**2 - 1)!r} {format_size(1023.7)!r}")
+    check("[O-09] format_size never shows 1024 of a unit",
+          format_size(1024**2 - 1) == "1.0 MB" and format_size(1023.7) == "1.0 KB"
+          and format_size(1024**3 - 1) == "1.0 GB",
+          f"{format_size(1024**2 - 1)!r} {format_size(1023.7)!r}")
 
     old = RecordingEntry.from_dict({"filepath": "C:/x/take.flac", "format": "flac", "junk": 1})
     check("an old entry: 'format' becomes audio_format, the name comes from the path, "
@@ -181,10 +182,15 @@ def test_order_search_stats(folder: Path) -> None:
            stats["favorites"], stats["missing"]) == (3, 3690.0, "1h 01m", 3072, 1, 2), str(stats))
     copy = lib.all()[0]
     copy.notes = "changed outside"
-    check_known("reads return copies, as the class docstring promises",
-                lib.get(copy.id).notes != "changed outside", "O-11",
-                "all() hands out the stored objects")
+    check("[O-11] the class docstring says what reads return: the stored entries, to be "
+          "handed back through update()",
+          "copies" not in (RecordingLibrary.__doc__ or "").replace("not copies", "")
+          and lib.get(copy.id) is copy)
+    lib.update(copy)
+    check("... and update() is what saves an edit",
+          RecordingLibrary(path=lib.path).get(copy.id).notes == "changed outside")
     copy.notes = ""
+    lib.update(copy)
 
     removed = lib.prune_missing()
     check("prune_missing drops the two missing takes", removed == 2 and lib.count == 1
@@ -239,19 +245,20 @@ def test_hostile_files() -> None:
     print("hostile and old index files")
     lib, detail = library_from({"version": 1, "entries": [
         {"filepath": "x.wav", "format": "wav"}, "not an entry", 5, {"duration": "x", "id": "z"}]})
-    check("bad entries are skipped, good ones kept",
-          lib is not None and lib.count >= 1, detail)
+    check("bad entries are skipped, good ones kept: exactly the one with a file path",
+          lib is not None and lib.count == 1 and [e.filename for e in lib.all()] == ["x.wav"],
+          detail)
     lib, detail = library_from(None, raw=b"{ half a fi")
     check("a corrupt index is an empty library", lib is not None and lib.count == 0, detail)
     lib, detail = library_from([1, 2])
     check("a top-level list is an empty library", lib is not None and lib.count == 0, detail)
     for name, entries in (("null", None), ("a number", 5)):
         lib, detail = library_from({"version": 2, "entries": entries})
-        check_known(f"'entries' set to {name} is an empty library, not a launch crash",
-                    lib is not None and lib.count == 0, "O-10", detail)
+        check(f"[O-10] 'entries' set to {name} is an empty library, not a launch crash",
+              lib is not None and lib.count == 0, detail)
     lib, detail = library_from(None, raw=b"\x80\x81\x82")
-    check_known("an index of invalid UTF-8 is an empty library, not a launch crash",
-                lib is not None, "O-01", detail)
+    check("[O-01] an index of invalid UTF-8 is an empty library, not a launch crash",
+          lib is not None and lib.count == 0, detail)
 
     lib, _ = library_from({"version": 2, "entries": [
         {"id": "n", "filepath": "n.wav", "duration": None, "file_size": None}]})
@@ -260,8 +267,8 @@ def test_hostile_files() -> None:
         label = lib.get("n").duration_formatted
     except Exception as exc:  # noqa: BLE001
         stats, detail = None, f"{type(exc).__name__}: {exc}"
-    check_known("an entry with null duration and size doesn't break stats or its label",
-                stats is not None, "O-10", detail)
+    check("[O-10] an entry with null duration and size doesn't break stats or its label",
+          stats is not None and label == "0:00" and lib.get("n").size_formatted == "0 B", detail)
     lib, _ = library_from({"version": 2, "entries": [
         {"id": "a", "filepath": "a.wav", "created_at": 5},
         {"id": "b", "filepath": "b.wav", "created_at": "2026-01-01T00:00:00"}]})
@@ -269,8 +276,19 @@ def test_hostile_files() -> None:
         ordered, detail = lib.all(), ""
     except Exception as exc:  # noqa: BLE001
         ordered, detail = None, f"{type(exc).__name__}: {exc}"
-    check_known("a numeric created_at doesn't break the list", ordered is not None,
-                "O-10", detail)
+    check("[O-10] a numeric created_at doesn't break the list", ordered is not None, detail)
+
+    lib, _ = library_from({"version": 2, "entries": [
+        {"id": "a", "filepath": "x.wav", "tags": 5, "notes": None, "key": 3, "device": None},
+        {"id": None, "filepath": "y.wav"}]})
+    try:
+        found, detail = lib.search("x"), ""
+    except Exception as exc:  # noqa: BLE001
+        found, detail = None, f"{type(exc).__name__}: {exc}"
+    check("[OX-05] an entry with a number for tags and nulls for text still searches",
+          found is not None and [e.id for e in found] == ["a"], detail)
+    check("[OX-05] an entry whose id is null gets a real one",
+          all(isinstance(e.id, str) and e.id for e in lib.all()) and lib.count == 2)
 
 
 def test_threads(folder: Path) -> None:
@@ -293,9 +311,56 @@ def test_threads(folder: Path) -> None:
     for worker in workers:
         worker.join()
     lib.save()
-    check("four threads adding and searching at once lose nothing",
+    check("four threads adding and searching at once raise nothing and lose nothing",
           not errors and lib.count == 160 and RecordingLibrary(path=lib.path).count == 160,
           f"{errors[:1]} count={lib.count}")
+
+
+def test_dirty_flag(folder: Path) -> None:
+    print("the dirty flag")
+    lib = RecordingLibrary(path=fresh_path())
+    (folder / "keep.wav").write_bytes(b"x")
+    lib.add(entry("keep", folder, "2026-01-01T00:00:00"), save=False)
+    lib.remove("no such id")
+    lib.save_if_dirty()
+    check("[OX-06] removing an unknown id does not lose unsaved changes",
+          RecordingLibrary(path=lib.path).count == 1)
+    lib.add(entry("keep2", folder, "2026-01-02T00:00:00"), save=False)
+    (folder / "keep2.wav").write_bytes(b"x")
+    nothing = lib.prune_missing()
+    lib.save_if_dirty()
+    check("... nor does pruning with nothing to prune",
+          nothing == 0 and RecordingLibrary(path=lib.path).count == 2)
+
+
+def test_iteration_under_writes(folder: Path) -> None:
+    print("readers against writers")
+    lib = RecordingLibrary(path=fresh_path())
+    errors: list[str] = []
+    stop = threading.Event()
+
+    def reader() -> None:
+        try:
+            while not stop.is_set():
+                lib.all()
+                lib.stats()
+        except Exception as exc:  # noqa: BLE001
+            errors.append(repr(exc))
+
+    def adder() -> None:
+        for index in range(300):
+            lib.add(entry(f"r{index}", folder, "2026-01-01T00:00:00"), save=False)
+            lib.remove(f"r{index - 5}")
+
+    readers = [threading.Thread(target=reader) for _ in range(2)]
+    for thread in readers:
+        thread.start()
+    adder()
+    stop.set()
+    for thread in readers:
+        thread.join()
+    check("while one thread adds and removes, others list and total without an error",
+          not errors, str(errors[:1]))
 
 
 def main() -> int:
@@ -308,6 +373,8 @@ def main() -> int:
     test_import(folder)
     test_hostile_files()
     test_threads(folder)
+    test_dirty_flag(folder)
+    test_iteration_under_writes(folder)
     print()
     if known:
         print(f"KNOWN-FAIL ({len(known)}): " + "; ".join(known))
