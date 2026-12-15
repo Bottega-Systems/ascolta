@@ -1057,7 +1057,8 @@ class MainWindow(QMainWindow):
     def _on_scope_fine(self, fine: bool) -> None:
         self.settings.ui.scope_fine = bool(fine)
         self.analysis.scope_fine = bool(fine)
-        self.scope_page.scope.reset()
+        # The trace stays up while the new kernel builds; the analyser keeps handing
+        # over the old frame and says it is building, which the status line shows.
         rate = self.analysis.latest().sample_rate
         seconds = self.analysis.scope_window_seconds(rate, bool(fine))
         self._flash(
@@ -1078,6 +1079,8 @@ class MainWindow(QMainWindow):
         # The tube only has new data when the DSP thread produces a frame.
         identity = (id(frame), octave)
         if identity == self._scope_identity:
+            if snapshot.scope_building:
+                self._scope_status(snapshot, frame, octave)
             return
         elapsed = max(dt, snapshot.timestamp - self._scope_stamp)
         self._scope_identity = identity
@@ -1103,11 +1106,14 @@ class MainWindow(QMainWindow):
             dt=min(0.5, elapsed),
         )
 
+        self._scope_status(snapshot, frame, octave)
+
+    def _scope_status(self, snapshot, frame, octave: int) -> None:
         reference_midi = 60 if octave == 0 else (octave + 1) * 12
-        page.setStatus(
+        self.scope_page.setStatus(
             frame.resolution_at(reference_midi),
             frame.window_seconds,
-            self._peak_note(snapshot, octave),
+            "building…" if snapshot.scope_building else self._peak_note(snapshot, octave),
         )
 
     def _peak_note(self, snapshot, octave: int) -> str:

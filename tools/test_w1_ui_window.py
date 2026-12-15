@@ -732,6 +732,49 @@ def test_geometry_and_close(app) -> None:
     pump(app, 3)
 
 
+def test_scope_fine_building(window, app) -> None:
+    print("the scope while FINE's kernel builds")
+    from dataclasses import replace
+
+    import numpy as np
+
+    from ascolta.dsp.analyzer import AnalysisSnapshot
+    from ascolta.dsp.scope import BINS_PER_OCTAVE, ScopeFrame
+
+    window._set_view("scope")
+    page = window.scope_page
+    magnitudes = (1.0 + np.sin(np.arange(7 * BINS_PER_OCTAVE) / 9.0)).astype(np.float32)
+    frame = ScopeFrame(magnitudes=magnitudes, window_seconds=0.34, resolution_cents=25.0,
+                       sample_rate=48000)
+    snapshot = AnalysisSnapshot(timestamp=time.monotonic(), active=True, silent=False,
+                                scope=frame)
+    window._scope_identity = None
+    window._update_scope(snapshot, 0.1)
+    shown = float(page.scope._ring.max())
+    check("a scope frame draws a trace and no building hint",
+          shown > 0.0 and page.peak_label.text() != "building…", f"{shown:.2f}")
+
+    window._on_scope_fine(True)
+    check("switching FINE on does not blank the trace on screen",
+          float(page.scope._ring.max()) == shown)
+    waiting = replace(snapshot, scope_building=True)  # what the analyser hands over
+    window._update_scope(waiting, 0.1)
+    check("... the old frame stays and the status says 'building…'",
+          page.peak_label.text() == "building…" and float(page.scope._ring.max()) == shown,
+          page.peak_label.text())
+    window._update_scope(waiting, 0.1)
+    check("... and it keeps saying so on every frame until the kernel is ready",
+          page.peak_label.text() == "building…")
+    ready = replace(snapshot, scope=replace(frame, fine=True, window_seconds=0.68),
+                    scope_building=False)
+    window._update_scope(ready, 0.1)
+    check("the new frame replaces the hint with its own status",
+          page.peak_label.text() != "building…" and page.window_label.text() == "0.68 s",
+          f"{page.peak_label.text()!r} {page.window_label.text()!r}")
+    window._on_scope_fine(False)
+    window._set_view("bars")
+
+
 def main() -> int:
     app = QApplication(sys.argv[:1])
     started = time.monotonic()
@@ -740,6 +783,7 @@ def main() -> int:
     try:
         test_startup(window)
         test_view_and_range(window, app)
+        test_scope_fine_building(window, app)
         test_status(window)
         test_take_tags(window)
         test_hours_left(window)

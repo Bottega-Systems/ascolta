@@ -61,6 +61,9 @@ class AnalysisSnapshot:
     #: High-resolution constant-Q for the tuning scope. Only produced while the scope
     #: is the visible analyser view, so the cost is not paid when nothing shows it.
     scope: ScopeFrame = field(default_factory=ScopeFrame)
+    #: True while `scope` is the previous frame, kept on show because the kernel for
+    #: the one now wanted (FINE switched on, say) is still being built.
+    scope_building: bool = False
 
 
 class AnalysisEngine(threading.Thread):
@@ -442,6 +445,7 @@ class AnalysisEngine(threading.Thread):
 
             # ---- tuning scope, only while it is the visible view
             scope = previous.scope
+            scope_building = previous.scope_building
             if self.scope_enabled:
                 base = _cqt_size(rate)
                 n_fft = self.scope.window_size(rate, self.scope_fine, base)
@@ -451,11 +455,16 @@ class AnalysisEngine(threading.Thread):
                     produced = self.scope.analyse(
                         self.ring, rate, n_fft, self.scope_fine
                     )
-                    if produced is not None and not (produced.building and scope.valid):
-                        # While a new kernel builds, the trace already on screen stays.
-                        scope = produced
-            elif scope.valid:
-                scope = ScopeFrame()
+                    if produced is not None:
+                        scope_building = produced.building
+                        if not (produced.building and scope.valid):
+                            # While a new kernel builds, the trace already on screen
+                            # stays, and the snapshot says it is waiting.
+                            scope = produced
+            else:
+                scope_building = False
+                if scope.valid:
+                    scope = ScopeFrame()
 
             self._cost_ms = 0.85 * self._cost_ms + 0.15 * (
                 (time.perf_counter() - started) * 1000.0
@@ -479,6 +488,7 @@ class AnalysisEngine(threading.Thread):
                 tuning_cents=tuning,
                 cpu_ms=self._cost_ms,
                 scope=scope,
+                scope_building=scope_building,
             )
 
     def _advance_onsets(self) -> None:

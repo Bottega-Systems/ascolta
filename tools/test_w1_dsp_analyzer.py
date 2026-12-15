@@ -444,8 +444,11 @@ def test_engine_scope() -> None:
     fine = tick(engine)
     check("[F-SCOPE-1] switching FINE on keeps the previous trace up while the new kernel builds",
           fine.scope.valid and not fine.scope.building)
+    check("[F-SCOPE-1] ... and the snapshot says the kept trace is waiting on a kernel",
+          fine.scope_building)
     wait_for(lambda: engine.scope.ready(rate, 16384))
     fine = tick(engine)
+    check("... which stops once the FINE kernel is ready", not fine.scope_building)
     check("the FINE frame is twice as long and says so",
           fine.scope.valid and fine.scope.fine
           and abs(fine.scope.window_seconds - 16384 / rate) < 1e-9)
