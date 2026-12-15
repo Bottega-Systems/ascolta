@@ -1,4 +1,51 @@
-# Ascolta 3.0.1: release notes
+# Ascolta 3.1 (draft): release notes
+
+This is a draft for the next release. Nothing here is released yet; the notes for the
+current release, 3.0.1, follow below.
+
+## New: Ascolta shares what it hears with other programs
+
+**The Ears wire.** While it listens, Ascolta publishes its analysis (the spectrum, key,
+chord, tempo and notes) through a named block of shared memory, for visualisers, lights or
+games on the same PC to read. Nothing is recorded, and nothing is sent off the computer.
+It is on by default. To switch it off, open Settings, tick **Show advanced settings**, and
+find **Other apps** on the Analysis tab. When Ascolta stops listening, the wire goes quiet
+within a second and readers see it as off.
+
+**The waveform, and your microphone.** The wire can also carry the last 1,024 samples of
+what Ascolta hears, refreshed about 190 times a second. Those windows overlap, so together
+they are the sound itself: a program on your PC could record it. So the waveform is shared
+when Ascolta is listening to your PC's own playback (system audio) or to a DAW channel
+through the plugin. That includes a microphone you route through either of them, such as
+Windows' "Listen to this device". From a microphone or line input that Ascolta opens
+directly, the waveform is withheld (all zeros) unless you tick **Share waveform of
+microphones and line inputs** in the same place. Recovering damaged settings from a backup
+always leaves that box unticked.
+
+**What the box does not cover.** Even without the waveform, the analysis is shared from
+every source, microphones included: about 31 band levels, 190 times a second. A program
+could turn those back into a rough sound of what the microphone hears, and it may be partly
+understandable. We have not had anyone listen to it yet, so this is a risk we know of, not
+one we measured. If that matters to you, switch sharing off. Whether microphone analysis
+should be shared less by default is still to be decided.
+
+Checked automatically: `test_ears_wire` (the layout, the seqlock across processes, which
+sources share the waveform, switching devices without leaking microphone audio, staleness,
+and the analysis thread).
+
+## Known limits in 3.1
+
+- Tempo can lock on with no beat at all: white noise reads about 83 BPM.
+- Drums at about 90 BPM can read at double time (about 180).
+- Pink noise can be named a key at full confidence: the key readout's confidence does not
+  mean there is music.
+- Changing the tuning reference while music plays at 96 or 192 kHz can pause the wire for
+  most of a second; readers may show it as off for that moment.
+- The 3.0.1 limits below still apply.
+
+---
+
+# Ascolta 3.0.1: release notes (the previous release)
 
 3.0.1 is the first public release. It is 3.0.0 plus the fixes from the first test wave:
 888 new tests, and 43 bugs found by them and fixed. Among them: tempo no longer locks on

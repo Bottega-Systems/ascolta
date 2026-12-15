@@ -42,7 +42,19 @@ The fifth thread is Qt's own. Nothing crosses these boundaries except:
 
 - three buffers, each with one producer and one consumer: two rings and one bounded queue,
 - one `AnalysisSnapshot` reference, rebound atomically under the GIL,
+- two plain attributes the UI sets for the Ears wire (share, and share the microphone
+  waveform), which the DSP thread reads,
 - one `collections.deque` of engine events, guarded by a short-lived lock.
+
+One thing leaves the process: when sharing is on, the DSP thread copies each new snapshot
+into the `AscoltaEars` shared-memory block (`core/ears_wire.py`, the Ears wire) for other
+programs to read. Only the DSP thread opens, writes and closes it; the UI sets two flags (share, and share
+the microphone waveform). Ascolta's own reader never writes to it, and nothing Ascolta does
+depends on what is in it (any program of the same user can map it read-write, so it is
+not a trust boundary). The DSP thread publishes only when new audio has arrived, so a
+stopped capture goes quiet and the heartbeat goes stale. The writer never waits for readers: a sequence counter (a
+seqlock) lets a reader tell a torn copy from a whole one. A failure there is logged once
+and analysis carries on.
 
 There is deliberately no cross-thread signal/slot wiring. The UI *polls*. That makes the
 worst case a stale frame rather than a queued callback executing against a half-destroyed

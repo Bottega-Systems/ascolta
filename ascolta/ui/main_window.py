@@ -234,6 +234,8 @@ class MainWindow(QMainWindow):
                 settings.analysis.spectrum_high,
             ),
         )
+        self.analysis.ears_enabled = bool(settings.analysis.share_ears)
+        self.analysis.ears_share_mic_wave = bool(settings.analysis.share_mic_wave)
 
         self._devices: list[DeviceInfo] = []
         self._suspend_monitoring = False
@@ -1948,6 +1950,8 @@ class MainWindow(QMainWindow):
                     self.settings.analysis.spectrum_high,
                 ),
             )
+            self.analysis.ears_enabled = bool(self.settings.analysis.share_ears)
+            self.analysis.ears_share_mic_wave = bool(self.settings.analysis.share_mic_wave)
             self.spectrum.setBandCount(self.settings.analysis.bands)
             self._spectrum_identity = None
             self._sync_range_buttons()

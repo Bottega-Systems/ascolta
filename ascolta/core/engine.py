@@ -29,11 +29,18 @@ from pathlib import Path
 import numpy as np
 
 from ..logging_setup import get_logger
-from .backends import BackendError, CaptureStream, DeviceInfo, StreamConfig
+from .backends import BackendError, BackendKind, CaptureStream, DeviceInfo, StreamConfig
 from .devices import DeviceRegistry
 from .formats import AudioFormat
 from .preamp import Preamp
-from .ringbuffer import AnalysisRing, BlockQueue, HistoryRing
+from .ringbuffer import (
+    SOURCE_BRIDGE,
+    SOURCE_INPUT,
+    SOURCE_LOOPBACK,
+    AnalysisRing,
+    BlockQueue,
+    HistoryRing,
+)
 from .writer import WriteResult, WriterThread
 
 log = get_logger("engine")
@@ -290,6 +297,8 @@ class CaptureEngine:
             if same:
                 return True
 
+            # Unknown until the new stream is open and the ring holds only its audio.
+            self.analysis_ring.set_source("")
             self.stop_monitoring()
 
             self._generation += 1
@@ -330,6 +339,7 @@ class CaptureEngine:
             self._opened_with = (block_size, bool(exclusive), keep)
             self.analysis_ring.reset()
             self.analysis_ring.sample_rate = float(stream.actual_sample_rate)
+            self.analysis_ring.set_source(_source_kind(device))
             channels_now = max(1, int(stream.actual_channels))
             frames = int(stream.actual_sample_rate * (keep + CATCH_MARGIN_SECONDS))
             frames = min(frames, CATCH_MAX_SAMPLES // channels_now)
@@ -360,6 +370,7 @@ class CaptureEngine:
             stream = self._stream
             self._stream = None
             self._stream_lost = False
+            self.analysis_ring.set_source("")
             self._generation += 1  # anything the old stream still reports is stale
             if stream is not None:
                 try:
@@ -632,3 +643,12 @@ class CaptureEngine:
             )
         self._emit(EventType.RECORDING_FINISHED, str(result.path), result)
         self._release_dead_take()
+
+
+def _source_kind(device: DeviceInfo) -> str:
+    """The analysis ring's source kind for a device (see AnalysisRing.source)."""
+    if device.backend is BackendKind.BRIDGE:
+        return SOURCE_BRIDGE
+    if device.is_loopback:
+        return SOURCE_LOOPBACK
+    return SOURCE_INPUT

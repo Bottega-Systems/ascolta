@@ -19,6 +19,12 @@ import threading
 import numpy as np
 
 
+#: Source kinds for `AnalysisRing.source`.
+SOURCE_LOOPBACK = "loopback"  # the PC's own playback (WASAPI loopback)
+SOURCE_BRIDGE = "bridge"      # one DAW channel, from the plugin
+SOURCE_INPUT = "input"        # a microphone or line input (PortAudio)
+
+
 class AnalysisRing:
     """Lock-free mono ring buffer holding the most recent `capacity` samples.
 
@@ -34,6 +40,15 @@ class AnalysisRing:
         self._buffer = np.zeros(self._capacity, dtype=np.float32)
         self._written = 0  # total samples ever written; int ops are atomic under the GIL
         self.sample_rate = 48000.0
+        #: What kind of source is writing, as (epoch, kind): kind is SOURCE_LOOPBACK,
+        #: SOURCE_BRIDGE, SOURCE_INPUT or "" (unknown, or switching). Rebound whole, so
+        #: a reader that sees the same tuple before and after reading samples knows no
+        #: switch happened in between. The Ears wire shares raw samples only for some
+        #: kinds (see AnalysisEngine.wave_allowed).
+        self.source: tuple[int, str] = (0, "")
+
+    def set_source(self, kind: str) -> None:
+        self.source = (self.source[0] + 1, kind)
 
     @property
     def capacity(self) -> int:

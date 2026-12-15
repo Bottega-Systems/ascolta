@@ -284,6 +284,30 @@ effects depending on what you want to see.
 
 ---
 
+## Sharing the analysis with other apps
+
+While Ascolta listens, it shares what it hears with other programs on the same computer
+(a visualiser, lights, a game): the spectrum, key, chord, tempo, notes and the last 1,024
+samples for an oscilloscope, fresh on every analysis frame. It goes through a
+named block of shared memory, `AscoltaEars`, in a fixed format called the **Ears wire**;
+the layout is written out at the top of
+[`ascolta/core/ears_wire.py`](ascolta/core/ears_wire.py). Nothing is recorded or sent off
+the computer. Switch it off under **Settings > Analysis > Other apps** (shown with the
+advanced settings).
+
+The samples are shared for your PC's own playback and a DAW channel (a microphone you
+route through either of them included). From a microphone or line input that Ascolta
+opens directly they are withheld unless you tick **Share waveform of microphones and line
+inputs** there: at this rate the windows overlap, so together they are the sound itself.
+The analysis is shared from every source, though: with a microphone that is about 31 band
+levels, 190 times a second, which a program could turn back into rough, possibly
+understandable sound. Switch sharing off if that matters to you.
+
+To watch it, play some music with Ascolta listening and run
+`python tools/ears_listen.py` in a terminal.
+
+---
+
 ## Project layout
 
 ```
@@ -295,6 +319,7 @@ ascolta/
 │   ├── engine.py           capture state machine, event queue
 │   ├── ringbuffer.py       lock-free analysis ring, Catch history ring, bounded writer FIFO
 │   ├── bridge_shm.py       shared-memory protocol for the DAW plugin
+│   ├── ears_wire.py        the Ears wire: live analysis shared with other apps
 │   ├── writer.py           disk writer thread, disk-space guard
 │   ├── devices.py          unified device registry, host-API de-duplication
 │   ├── formats.py          container/subtype/bit-depth mapping
@@ -337,7 +362,7 @@ legacy/                     the original 2019-era scripts, kept for reference
 ## Development
 
 **CI runs everything that needs no sound card** — `test_dsp`, `test_scope`,
-`test_bridge`, a full build and `check_bundle` — on every pull request. **Capture
+`test_bridge`, `test_ears_wire`, a full build and `check_bundle` — on every pull request. **Capture
 cannot be tested there, and neither can `test_stability`**, which runs the engine in
 real time and fails under CPU load. Those are run by hand before a release;
 [`docs/RELEASE.md`](docs/RELEASE.md) is the checklist.

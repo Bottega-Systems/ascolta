@@ -46,6 +46,9 @@ jobs:
       - name: DAW bridge transport
         run: python tools/test_bridge.py
 
+      - name: Ears wire (analysis shared with other apps)
+        run: python tools/test_ears_wire.py
+
       # The app's own tools that need no sound card: Catch, the writer, the preamp, and
       # the window itself (looks, the scope's octaves, the displays, the start-up
       # screen), drawn by Qt's offscreen platform with monitoring off. One step each,

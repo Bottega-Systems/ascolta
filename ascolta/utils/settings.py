@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
@@ -60,6 +61,14 @@ class AnalysisSettings:
     chord_sensitivity: float = 0.5
     tempo_min: int = 60
     tempo_max: int = 200
+    #: Share the live analysis with other apps on this computer through shared
+    #: memory, the Ears wire (ascolta.core.ears_wire). Nothing leaves the machine.
+    share_ears: bool = True
+    #: Also share raw samples (the wire's 1,024-sample wave) when the source is a
+    #: microphone or line input. Off by default: at the wire's rate the windows
+    #: overlap and together are the whole audio stream. Playback (loopback) and the
+    #: DAW bridge always share it while share_ears is on.
+    share_mic_wave: bool = False
 
 
 @dataclass
@@ -267,10 +276,20 @@ class SettingsManager:
     def hotkeys(self) -> HotkeySettings:
         return self.settings.hotkeys
 
+    def _primary_parses(self) -> bool:
+        try:
+            with open(self.path, "r", encoding="utf-8") as handle:
+                json.load(handle)
+            return True
+        except (OSError, ValueError):
+            return False
+
     def load(self) -> bool:
         data = jsonstore.load(self.path)
         if not isinstance(data, dict):
             return False
+        # Read from the .bak, or from a file set aside below: an older generation.
+        recovered = not self._primary_parses()
 
         # The file parsed, but nothing says it has the shape this code wrote. A
         # hand edit or another tool can leave a text where the version goes or a
@@ -282,6 +301,7 @@ class SettingsManager:
             # settings. With it out of the way, the .bak is what loads now.
             log.warning("Settings are not a JSON object; setting the file aside")
             self._quarantine()
+            recovered = True
             data = jsonstore.load(self.path)
             if not isinstance(data, dict):
                 data = {}
@@ -303,6 +323,11 @@ class SettingsManager:
         if isinstance(recent, list):
             settings.recent_files = [str(item) for item in recent][:30]
 
+        if recovered and settings.analysis.share_mic_wave:
+            # An opt-in to share microphone audio must be given afresh: it never comes
+            # back from an older generation of the file.
+            log.warning("Settings recovered from a backup: microphone waveform sharing is off")
+            settings.analysis.share_mic_wave = False
         self.settings = settings
         self._validate()
         return True

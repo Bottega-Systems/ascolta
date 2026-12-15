@@ -48,6 +48,10 @@ build, and `check_bundle`.
       there is a second PortAudio build or an ASIO build, or if libsndfile's licence text
       is missing.
 - [x] *(3.0.1, 2026-12-15: 10 of 10)* **Run that exe** — not the source — with `--selftest`, and read the report.
+- [ ] **The Ears wire, on real hardware** (CI covers only synthetic rings). With a
+      microphone selected and the box unticked, `python tools/ears_listen.py` shows
+      `wave no`; with system audio, `wave yes`; tick **Share waveform of microphones and
+      line inputs** and the microphone shows `wave yes`.
 - [ ] **A second Windows machine if you can get one.** Twenty clean uses on one PC
       is real evidence about that PC. Audio drivers are where Windows machines differ
       most.
@@ -69,6 +73,10 @@ build, and `check_bundle`.
   solo profiles `test_stability.py` makes no promise about tempo deviation or about
   landing within 1 BPM, and it prints `SKIP` for those two lines, never `PASS`. The
   figures are still printed above the checks, so they can be read.
+- **Tempo can lock on with no beat at all.** White noise reads about 83 BPM.
+- **Drums at about 90 BPM can read at double time** (about 180).
+- **Pink noise can be named a key at full confidence.** The key readout's confidence does
+  not mean there is music.
 - **Under heavy CPU load the tempo readout can jump a pulse once.** That is the
   flake above, seen from the user's side instead of the test's — and the main use
   case is running beside a DAW, which is heavy CPU load. Not a bug; worth knowing.
