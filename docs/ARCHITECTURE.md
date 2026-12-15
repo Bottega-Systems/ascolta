@@ -296,6 +296,9 @@ reporting a lock on that basis is how a readout ends up confidently wrong.
 Measured on 40 s of 128 BPM drums-and-chords: mean 127.94 BPM, standard deviation 0.01,
 within ±1 BPM on 100% of frames, locked on 94%, never changing pulse. On the ambient
 profile: on a real pulse 100% of frames, changing its mind 3 times in 36 s.
+* **When the pulse stops.** With no onset tall enough to time, the standing answer fades:
+  confidence drops on every call, the readout unlocks, and the BPM clears once confidence
+  is near zero, so a steady tone or a held chord never keeps an old tempo locked.
 
 ### Key and chords
 

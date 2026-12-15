@@ -53,8 +53,14 @@ class AnalysisRing:
         if n == 0:
             return
         if n >= self._capacity:
-            self._buffer[:] = samples[-self._capacity:]
-            self._written += n
+            # Keep the newest `capacity` samples where a later read expects them:
+            # absolute index i lives at i % capacity.
+            total = self._written + n
+            tail = samples[-self._capacity:]
+            shift = total % self._capacity
+            self._buffer[shift:] = tail[: self._capacity - shift]
+            self._buffer[:shift] = tail[self._capacity - shift:]
+            self._written = total  # published after the data, as the normal path does
             return
 
         pos = self._written % self._capacity
@@ -169,8 +175,14 @@ class HistoryRing:
         if n == 0 or block.shape[1] != self._channels:
             return
         if n >= self._capacity:
-            self._buffer[:] = block[-self._capacity:]
-            self._written += n
+            # Keep the newest `capacity` block where a later read expects them:
+            # absolute index i lives at i % capacity.
+            total = self._written + n
+            tail = block[-self._capacity:]
+            shift = total % self._capacity
+            self._buffer[shift:] = tail[: self._capacity - shift]
+            self._buffer[:shift] = tail[self._capacity - shift:]
+            self._written = total  # published after the data, as the normal path does
             return
         pos = self._written % self._capacity
         end = pos + n

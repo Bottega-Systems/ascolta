@@ -1057,7 +1057,8 @@ class MainWindow(QMainWindow):
     def _on_scope_fine(self, fine: bool) -> None:
         self.settings.ui.scope_fine = bool(fine)
         self.analysis.scope_fine = bool(fine)
-        self.scope_page.scope.reset()
+        # The trace stays up while the new kernel builds; the analyser keeps handing
+        # over the old frame and says it is building, which the status line shows.
         rate = self.analysis.latest().sample_rate
         seconds = self.analysis.scope_window_seconds(rate, bool(fine))
         self._flash(
@@ -1078,6 +1079,8 @@ class MainWindow(QMainWindow):
         # The tube only has new data when the DSP thread produces a frame.
         identity = (id(frame), octave)
         if identity == self._scope_identity:
+            if snapshot.scope_building:
+                self._scope_status(snapshot, frame, octave)
             return
         elapsed = max(dt, snapshot.timestamp - self._scope_stamp)
         self._scope_identity = identity
@@ -1103,11 +1106,14 @@ class MainWindow(QMainWindow):
             dt=min(0.5, elapsed),
         )
 
+        self._scope_status(snapshot, frame, octave)
+
+    def _scope_status(self, snapshot, frame, octave: int) -> None:
         reference_midi = 60 if octave == 0 else (octave + 1) * 12
-        page.setStatus(
+        self.scope_page.setStatus(
             frame.resolution_at(reference_midi),
             frame.window_seconds,
-            self._peak_note(snapshot, octave),
+            "building…" if snapshot.scope_building else self._peak_note(snapshot, octave),
         )
 
     def _peak_note(self, snapshot, octave: int) -> str:
@@ -1199,6 +1205,8 @@ class MainWindow(QMainWindow):
         # _fit_arrangement), so remember the size to come back to then.
         self._wanted_size = QSize(width, height)
         self.resize(width, height)
+        if ui.maximised:
+            self.setWindowState(self.windowState() | Qt.WindowMaximized)
         if ui.window_x is None or ui.window_y is None:
             return
         # Only restore the position if it still lands on a connected screen.
@@ -1441,7 +1449,7 @@ class MainWindow(QMainWindow):
         ):
             widget.setEnabled(not recording)
 
-    def _next_path(self) -> Path:
+    def _next_path(self, create: bool = True) -> Path:
         device = self._current_device()
         rate = int(self.rate_combo.currentData() or 48000)
         fmt = self._selected_format()
@@ -1455,11 +1463,11 @@ class MainWindow(QMainWindow):
         directory = self.settings.output_directory()
         if self.settings.library.organize_by_date:
             directory = directory / time.strftime("%Y-%m-%d")
-        return naming.unique_path(directory, stem, fmt.extension)
+        return naming.unique_path(directory, stem, fmt.extension, create=create)
 
     def _update_path_preview(self) -> None:
         try:
-            path = self._next_path()
+            path = self._next_path(create=False)  # looking must not make today's folder
             self.path_preview.setText(f"→ {path.name}")
         except Exception:
             self.path_preview.setText("")
@@ -1812,6 +1820,7 @@ class MainWindow(QMainWindow):
         menu.addAction(delete)
 
         menu.exec(self.library_list.mapToGlobal(position))
+        menu.deleteLater()  # it is a child of the window: left alone, one per right-click stays
 
     def _play_entry(self, entry_id: str) -> None:
         entry = self.library.get(entry_id)
@@ -2107,10 +2116,20 @@ class MainWindow(QMainWindow):
         self.analysis.join(timeout=2.0)
 
         ui = self.settings.ui
-        ui.window_width = self.width()
-        ui.window_height = self.height()
-        ui.window_x = self.x()
-        ui.window_y = self.y()
+        ui.maximised = self.isMaximized()
+        if ui.maximised:
+            # Remember the window it goes back to, not the screen-sized frame it is in.
+            normal = self.normalGeometry()
+            frame = self.frameGeometry()
+            inner = self.geometry()
+            ui.window_width, ui.window_height = normal.width(), normal.height()
+            ui.window_x = normal.x() - (inner.x() - frame.x())
+            ui.window_y = normal.y() - (inner.y() - frame.y())
+        else:
+            ui.window_width = self.width()
+            ui.window_height = self.height()
+            ui.window_x = self.x()
+            ui.window_y = self.y()
         self._save_format_settings()
         self.settings.save()
         self.library.save_if_dirty()

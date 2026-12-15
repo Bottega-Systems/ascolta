@@ -120,7 +120,8 @@ def wrap(text: str, columns: int = COLUMNS, lines: int = LINES) -> list[str]:
         if len(candidate) <= columns:
             line = candidate
         else:
-            out.append(line)
+            if line:  # a first word wider than the line has nothing before it
+                out.append(line)
             line = word
     out.append(line)
     return out[:lines]

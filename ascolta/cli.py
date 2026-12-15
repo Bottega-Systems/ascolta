@@ -54,6 +54,14 @@ def record(args: argparse.Namespace) -> int:
     output = Path(args.output)
     if not output.suffix:
         output = output.with_suffix(audio_format.extension)
+    elif output.suffix.lower() != audio_format.extension:
+        # The name must say what the file holds: a known extension is swapped for the
+        # format's own, an unknown one (take.mp3) is kept and the right one appended.
+        known = {f.extension for f in AudioFormat}
+        if output.suffix.lower() in known:
+            output = output.with_suffix(audio_format.extension)
+        else:
+            output = output.with_name(output.name + audio_format.extension)
     output = output.expanduser().resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists() and not args.overwrite:
@@ -67,7 +75,9 @@ def record(args: argparse.Namespace) -> int:
 
     session = engine.session
     print(f"\nSource : {device.display_name}")
-    print(f"Format : {audio_format.label} {args.depth}-bit, "
+    depth = {"PCM_16": " 16-bit", "PCM_24": " 24-bit", "FLOAT": " 32-bit float"}.get(
+        audio_format.subtype(args.depth), "")
+    print(f"Format : {audio_format.label}{depth}, "
           f"{session.sample_rate / 1000:g} kHz, "
           f"{'stereo' if session.channels > 1 else 'mono'}")
     print(f"Output : {output}")

@@ -45,7 +45,7 @@ def validate_template(template: str) -> str | None:
         rendered = template.format(**fields)
     except KeyError as exc:
         return f"Unknown field {exc}. Available: {', '.join(TEMPLATE_FIELDS)}"
-    except (IndexError, ValueError) as exc:
+    except Exception as exc:  # IndexError, ValueError, and {date.year} or {name[x]}
         return f"Malformed template: {exc}"
     if not sanitize(rendered, ""):
         return "Template produces an empty filename."
@@ -83,11 +83,14 @@ def render_template(
     return sanitize(rendered)
 
 
-def unique_path(directory: Path, stem: str, extension: str) -> Path:
-    """First free path of the form <stem><ext>, <stem>_2<ext>, ..."""
+def unique_path(directory: Path, stem: str, extension: str, create: bool = True) -> Path:
+    """First free path of the form <stem><ext>, <stem>_2<ext>, ...
+
+    `create` makes the folder; pass False to only look at the name that would be used."""
     if not extension.startswith("."):
         extension = f".{extension}"
-    directory.mkdir(parents=True, exist_ok=True)
+    if create:
+        directory.mkdir(parents=True, exist_ok=True)
     candidate = directory / f"{stem}{extension}"
     counter = 2
     while candidate.exists():

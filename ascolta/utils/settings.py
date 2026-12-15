@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
@@ -181,21 +182,62 @@ def _coerce(target: Any, data: dict[str, Any]) -> None:
             continue
         try:
             if isinstance(current, bool):
-                setattr(target, key, bool(value))
-            elif isinstance(current, int) and not isinstance(value, bool):
+                setattr(target, key, _as_bool(value))
+            elif isinstance(current, int):
+                if isinstance(value, bool) or not _finite(value):
+                    raise ValueError("not a whole number")
                 setattr(target, key, int(value))
             elif isinstance(current, float):
+                if isinstance(value, bool) or not _finite(value):
+                    raise ValueError("not a finite number")
                 setattr(target, key, float(value))
             elif isinstance(current, str):
                 setattr(target, key, str(value))
             elif isinstance(current, list):
                 setattr(target, key, list(value))
             elif current is None:
-                setattr(target, key, value)
+                # Optional numbers (the window position): a number or nothing. They reach
+                # Qt, which refuses anything else and anything too big for an int.
+                if isinstance(value, bool) or not _finite(value) or abs(value) > 100000:
+                    raise ValueError("not a plausible position")
+                setattr(target, key, int(value))
             else:
                 setattr(target, key, value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             log.warning("Ignoring bad value for %s: %r", key, value)
+
+
+def _finite(value: Any) -> bool:
+    """True for a real, finite number. Not for text, None, NaN or infinity."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return False
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:  # an int too big for a float
+        return False
+
+
+def _as_bool(value: Any) -> bool:
+    """A real boolean, or a number, or the plain words. Anything else is refused,
+    so the text "false" cannot switch a setting on."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        if not _finite(value):
+            raise ValueError("not a boolean")
+        return value != 0
+    if isinstance(value, str):
+        word = value.strip().lower()
+        if word in ("true", "1", "yes", "on"):
+            return True
+        if word in ("false", "0", "no", "off"):
+            return False
+    raise ValueError("not a boolean")
 
 
 class SettingsManager:
@@ -248,7 +290,7 @@ class SettingsManager:
                 data, payload = {}, {}
         try:
             version = int(data.get("version", 0))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             log.warning("Ignoring unreadable settings version %r", data.get("version"))
             version = 0
         if version < SCHEMA_VERSION:
@@ -331,9 +373,14 @@ class SettingsManager:
         analysis.spectrum_low = max(10.0, min(8000.0, analysis.spectrum_low))
         # At least two octaves of span, or the band edges collapse onto each other and
         # the display becomes a row of identical bars.
-        analysis.spectrum_high = max(
-            analysis.spectrum_low * 4.0, min(24000.0, analysis.spectrum_high)
-        )
+        # The 24 kHz cap wins: if the two-octave rule would pass it, the low edge moves.
+        analysis.spectrum_high = min(24000.0, max(analysis.spectrum_low * 4.0,
+                                                  analysis.spectrum_high))
+        analysis.spectrum_low = min(analysis.spectrum_low, analysis.spectrum_high / 4.0)
+        analysis.spectrum_floor_db = max(-120.0, min(-30.0, analysis.spectrum_floor_db))
+        analysis.spectrum_ceiling_db = max(analysis.spectrum_floor_db + 10.0,
+                                           min(12.0, analysis.spectrum_ceiling_db))
+        analysis.chord_sensitivity = max(0.0, min(1.0, analysis.chord_sensitivity))
 
         library = self.settings.library
         if naming.validate_template(library.filename_template) is not None:
@@ -398,7 +445,9 @@ class SettingsManager:
         try:
             directory.mkdir(parents=True, exist_ok=True)
         except OSError:
-            log.error("Output directory %s unusable; falling back", directory)
+            if getattr(self, "_unusable_logged", None) != directory:
+                self._unusable_logged = directory  # once: this runs on every 140 ms tick
+                log.error("Output directory %s unusable; falling back", directory)
             directory = paths.default_recordings_dir()
             directory.mkdir(parents=True, exist_ok=True)
         return directory

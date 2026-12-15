@@ -149,7 +149,7 @@ class LadderMeter(QWidget):
         self.update()
 
     def _to_scale(self, linear: float) -> float:
-        if linear <= 1e-6:
+        if not linear > 1e-6:  # silence, and NaN, which must not read as full scale
             return 0.0
         db = 20.0 * math.log10(min(1.0, linear))
         return max(0.0, min(1.0, (db - self._floor) / (0.0 - self._floor)))
@@ -291,8 +291,11 @@ class SpectrumMeter(QWidget):
     def setSpectrum(self, values: np.ndarray, peaks: np.ndarray | None = None) -> None:
         if values.size != self._bands:
             self.setBandCount(int(values.size))
+        # A NaN band would reach int(round(...)) in paintEvent and abort the process.
+        values = np.nan_to_num(np.asarray(values, dtype=np.float32), nan=0.0, posinf=1.0, neginf=0.0)
         self._values = np.clip(values, 0.0, 1.0).astype(np.float32)
         if peaks is not None and peaks.size == self._bands:
+            peaks = np.nan_to_num(np.asarray(peaks, dtype=np.float32), nan=0.0, posinf=1.0, neginf=0.0)
             self._peaks = np.clip(peaks, 0.0, 1.0).astype(np.float32)
         self.update()
 

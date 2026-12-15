@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import uuid
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import MISSING, asdict, dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
@@ -93,19 +94,64 @@ class RecordingEntry:
         filtered.setdefault("created_at", datetime.now().isoformat(timespec="seconds"))
         filepath = filtered.get("filepath", "")
         filtered.setdefault("filename", Path(filepath).name if filepath else "unknown")
+        _clean_types(filtered)
         return cls(**filtered)
+
+
+_TEXT_FIELDS = ("filename", "filepath", "created_at", "audio_format", "device", "key", "notes")
+_WHOLE_FIELDS = ("sample_rate", "channels", "bit_depth", "file_size")
+_REAL_FIELDS = ("duration", "peak_level", "rms_level", "bpm", "preamp_db")
+
+
+def _clean_types(values: dict[str, Any]) -> None:
+    """Put a safe value in every field the file got the wrong type for.
+
+    The file is the user's to edit and other tools write to it; a null where a number
+    goes would otherwise load fine and then break the list, the stats and the search.
+    """
+    defaults = {f.name: f.default for f in fields(RecordingEntry)
+                if f.default is not MISSING}
+    if not isinstance(values.get("id"), str) or not values["id"]:
+        values["id"] = str(uuid.uuid4())
+    for name in _TEXT_FIELDS:
+        if name in values and not isinstance(values[name], str):
+            values[name] = defaults.get(name, "") if name != "filename" else "unknown"
+    for name in _WHOLE_FIELDS + _REAL_FIELDS:
+        if name not in values:
+            continue
+        value = values[name]
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value)):
+            values[name] = defaults[name]
+        elif name in _WHOLE_FIELDS:
+            values[name] = int(value)
+        else:
+            values[name] = float(value)
+    tags = values.get("tags")
+    values["tags"] = [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else []
+    if "favorite" in values and not isinstance(values["favorite"], bool):
+        # 0 and 1 are a flag too (as in settings); anything else is not.
+        flag = values["favorite"]
+        values["favorite"] = (
+            bool(flag) if isinstance(flag, (int, float)) and flag in (0, 1) else False
+        )
 
 
 def format_size(size: float) -> str:
     for unit in ("B", "KB", "MB", "GB"):
-        if size < 1024:
+        # Round first, then decide: 1023.7 B is "1.0 KB", not "1024 B".
+        if round(size, 0 if unit == "B" else 1) < 1024:
             return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
         size /= 1024
     return f"{size:.1f} TB"
 
 
 class RecordingLibrary:
-    """Thread-safe index of recordings. All public reads return copies."""
+    """Thread-safe index of recordings.
+
+    Reads return the stored entries themselves, not copies. A caller that changes one
+    must hand it back through update() so the change is saved.
+    """
 
     def __init__(self, path: Path | None = None) -> None:
         self.path = path or paths.library_file()
@@ -119,7 +165,10 @@ class RecordingLibrary:
         if not isinstance(data, dict):
             return False
         entries: dict[str, RecordingEntry] = {}
-        for raw in data.get("entries", []):
+        raw_entries = data.get("entries", [])
+        if not isinstance(raw_entries, list):
+            raw_entries = []
+        for raw in raw_entries:
             try:
                 entry = RecordingEntry.from_dict(raw)
                 entries[entry.id] = entry
@@ -216,7 +265,8 @@ class RecordingLibrary:
     def remove(self, entry_id: str, delete_file: bool = False) -> bool:
         with self._lock:
             entry = self._entries.pop(entry_id, None)
-            self._dirty = entry is not None
+            if entry is not None:
+                self._dirty = True
         if entry is None:
             return False
         if delete_file:
@@ -255,7 +305,8 @@ class RecordingLibrary:
         with self._lock:
             for entry_id in removed:
                 self._entries.pop(entry_id, None)
-            self._dirty = bool(removed)
+            if removed:
+                self._dirty = True
         if removed:
             self.save()
         return len(removed)
@@ -297,14 +348,15 @@ class RecordingLibrary:
     def stats(self) -> dict[str, Any]:
         entries = self.all()
         total_duration = sum(entry.duration for entry in entries)
+        total_size = sum(entry.file_size for entry in entries)
         hours, remainder = divmod(int(total_duration), 3600)
         minutes, _ = divmod(remainder, 60)
         return {
             "count": len(entries),
             "duration": total_duration,
             "duration_formatted": f"{hours}h {minutes:02d}m",
-            "size": sum(entry.file_size for entry in entries),
-            "size_formatted": format_size(sum(entry.file_size for entry in entries)),
+            "size": total_size,
+            "size_formatted": format_size(total_size),
             "favorites": sum(1 for entry in entries if entry.favorite),
             "missing": sum(1 for entry in entries if not entry.exists),
         }

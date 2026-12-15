@@ -62,11 +62,14 @@ def _stops(win) -> list[tuple[str, str, list]]:
          "microphone, or a line in.", [win.device_combo if not officina else up(win.device_combo)]),
         ("Catch",
          f"Heard something good? Catch starts the take {reach} seconds in the past. "
-         f"I'm always holding the last {reach} seconds for you. Key: {keys.catch}.",
+         f"I'm always holding the last {reach} seconds for you."
+         + (f" Key: {keys.catch}." if keys.catch else ""),
          [win.catch_button]),
         ("Record, pause, stop",
-         f"Or just record from now. {keys.record} records, {keys.pause} pauses, "
-         f"{keys.stop} stops.", [win.record_button, win.pause_button, win.stop_button]),
+         "Or just record from now." + (
+             " " + ", ".join(f"{key} {verb}" for key, verb in (
+                 (keys.record, "records"), (keys.pause, "pauses"), (keys.stop, "stops")) if key)
+             + "." if any((keys.record, keys.pause, keys.stop)) else ""), [win.record_button, win.pause_button, win.stop_button]),
         ("Levels",
          "Keep the peaks out of the red. If it clips, the CLIP lamp will tell on you. "
          "PRE is your gain; the guard nudges it down by itself to stop an over, and "
