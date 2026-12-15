@@ -20,6 +20,7 @@ import threading
 import time
 
 from ascolta.core.ringbuffer import AnalysisRing
+from ascolta.dsp import analyzer as analyzer_module
 from ascolta.dsp.analyzer import AnalysisEngine, AnalysisSnapshot, _cqt_size
 from ascolta.dsp.scope import (
     BINS_PER_OCTAVE,
@@ -498,12 +499,41 @@ def test_engine_scope() -> None:
     check("... and the build still lands afterwards", busy._sample_rate == 96000)
 
 
+def test_stale_build_dropped() -> None:
+    print("AnalysisEngine: a build made with an old tuning reference is dropped")
+    rate = 8000
+    ring = AnalysisRing(rate * 12)
+    ring.sample_rate = float(rate)
+    ring.write(sine(440.0, 20000, rate))
+    engine = AnalysisEngine(ring, reference=440.0)
+    real_tracker = analyzer_module.OnsetTracker
+
+    def tracker_that_moves_the_reference(*args, **kwargs):
+        # The UI thread changes the reference while the kernels are being built.
+        engine.configure(reference=432.0)
+        return real_tracker(*args, **kwargs)
+
+    analyzer_module.OnsetTracker = tracker_that_moves_the_reference
+    try:
+        engine._tick()
+    finally:
+        analyzer_module.OnsetTracker = real_tracker
+    check("a build started under reference 440 is not installed once 432 has arrived",
+          engine._tones is None and engine._cqt is None and engine._sample_rate == 0,
+          f"tones {engine._tones!r}, rate {engine._sample_rate}")
+    engine._tick()
+    check("the next frame builds again with the new reference",
+          engine._tones is not None and engine._tones.reference == 432.0
+          and engine._sample_rate == rate)
+
+
 def main() -> int:
     test_scope_frame()
     test_scope_analyzer()
     test_engine_basics()
     test_engine_onsets_and_tempo()
     test_engine_scope()
+    test_stale_build_dropped()
     return finish()
 
 
