@@ -1,60 +1,75 @@
 # Ascolta: roadmap
 
-## Now: the first public release
+What Ascolta does today, then what comes next. Every item carries one of four stamps:
 
-**Goal:** Ascolta's first public GitHub Release, and 응's first build beside it. Ascolta
-ships **as it is**: no new features before the release. The two programs already meet
-without any change here: 응 plays through Windows, and Ascolta hears it over loopback.
+| Stamp | Means |
+|---|---|
+| **Shipped** | In Ascolta now. |
+| **Planned** | Going in. We know how, and it is on the list. |
+| **Sketched** | We have an idea how to do it, and it would be good. Not scheduled. |
+| **Scratch pad** | An idea, written down so it isn't lost. It may never happen. |
 
-**There are no hard deadlines** (the Owner, 2026-12-08). The order below is the plan, and
-a step that slips moves the next one. It still ships: every box gets ticked.
+**There are no hard deadlines** (the Owner, 2026-12-08). A planned item ships when it is
+ready and its checks pass, not on a date.
 
-**Done means:** every box in `docs/RELEASE.md` ticked, including the hardware half and
-`check_bundle.py` on the real release build; the exe attached to a GitHub Release whose
-notes say it is unsigned; the repository public.
+## Shipped in 3.0.0
 
-### Decided on 2026-12-08
+- **Shipped:** recording from any input, and from any output device as system audio
+  (WASAPI loopback), to WAV, FLAC or OGG.
+- **Shipped:** live analysis on its own thread, before and during recording: 31-band
+  spectrum, key, tempo, chord with slash bass, and the notes, to the cent.
+- **Shipped:** the tuning scope, a polar constant-Q view wrapped onto one octave.
+- **Shipped:** CATCH (F8): a take that starts with the last 5 to 120 seconds you heard.
+- **Shipped:** PRE gain ahead of everything, with an optional clip guard.
+- **Shipped:** three looks (Notte, Giorno, Officina), readouts drawn from code, and Tubo's
+  short tour.
+- **Shipped:** a crash-safe WAV writer: a power cut or a killed process leaves a playable
+  file.
+- **Shipped:** one portable exe that keeps its settings next to itself, and a
+  `--selftest` report for bug reports.
+- **Shipped:** a VST3 bridge that brings one DAW channel in (built from `plugin/`, not in
+  the exe).
 
-- **The font leaves the build.** The build embeds none, the app looks for none, and
-  `tools/check_bundle.py` fails an exe that carries one. Done.
-- **The public repository is a fresh one** with none of the old history, pull requests or
-  branches. The old repository stays private as the archive.
-- **Credited "Created by Analog Coyote".** The licence carries that name. Done.
-- **The app's FINE wording and readout are fixed.** The scope's resolution readout is the
-  real half-power width of a bin. Done.
+## Coming soon
 
-### What is left, in order
+- **Planned:** the v3.0.1 Release on GitHub: 3.0.0 plus the fixes from the first test
+  wave, with the exe attached and notes that say it is unsigned.
+- **Planned:** a wider test suite and the fixes it turns up, so every pull request checks
+  more of the program.
+- **Planned:** two real-time views beside the tuning scope: the **raw waveform**, and a
+  **harmonics** view built on short windows of tens of milliseconds. The tuning scope
+  needs about half a second of sound to tell low notes apart, which is physics, not a
+  bug; these two follow the music with no felt delay.
+- **Planned:** the tuning scope's maths built once and kept, so reopening the scope after
+  a look change no longer waits one to three seconds.
+- **Planned:** the crash box names the log file to send.
 
-1. **(The Owner)** Choose the public repository's name and the GitHub account that
-   publishes it.
-2. **(Prepared for the Owner, who says go)** The fresh repository: one commit holding
-   exactly the tree of `main`, authored as Analog Coyote. A fresh clone must show one
-   commit, pass the tests and pass the privacy scan in `docs/RELEASE.md`. It starts
-   private, and `main` is protected before it goes public.
-3. **(The Owner, on real hardware, on an idle machine)** `python tools/test_stability.py
-   --profile both`, `python tools/smoke_core.py --tone`, `python tools/test_gui_flow.py`.
-4. Build the exe, `python tools/check_bundle.py dist/Ascolta.exe`, then
-   `Ascolta.exe --selftest` on the built exe, and a second Windows machine if one can be
-   had.
-5. **(The Owner)** Make the repository public and watch the first CI run on `main` go
-   green.
-6. **The Release:** tag `v3.0.0`, the exe, and the notes from `docs/RELEASE_NOTES.md`.
+## Sketched
 
-응 is built in its own repository, on its own plan.
+- **Sketched:** a note on the scope drawn faint while it settles and solid once it is sure,
+  so the scope's delay reads as listening.
+- **Sketched:** a compact Officina layout for the scope, so it fits a laptop screen.
+- **Sketched:** the plug, both ways, with 응 (a companion program by the same maker that
+  turns pictures into sound): Ascolta would send what it hears (key, tempo, chord) over a
+  local socket, so 응 plays in the key it is listening to. The Owner's design; what
+  travels, and how, is not decided.
+- **Sketched:** integrated loudness (LUFS), true peak and clipping in
+  `tools/analyse_file.py`.
+- **Sketched:** code signing (SignPath Foundation signs open source for free), then an
+  itch.io page.
+- **Sketched:** moving the slowest analysis steps to native code (Rust or C), only where a
+  profile shows NumPy is not fast enough.
 
-## Later
+## Scratch pad
 
-*Decided, but not next.*
+- **Scratch pad:** a closed-by-default slide-out pointing at the maker's other work, link
+  hidden until there is a public page to link to.
+- **Scratch pad:** short demo videos.
 
-- **The plug, both ways.** That the two programs plug into each other is the Owner's
-  design. What travels, and how, is a proposal and not decided: Ascolta would send what it
-  hears (key, tempo, chord) to 응 over a local socket, so 응 plays in the key it is
-  listening to. After the first release.
-- **Integrated loudness (LUFS), true peak and clipping** in `tools/analyse_file.py`.
-- **Code signing** (SignPath Foundation signs open source for free), then an **itch.io
-  page**. The Owner's calls.
-- **A five-year maintenance pledge**, written down with its scope before launch, if wanted.
-- **A closed-by-default slide-out** pointing at the maker's other work, link hidden until
-  there is a public page to link to.
-- **Short demo videos**, and Reddit only carefully: most audio subreddits restrict
-  self-promotion.
+## The five-year pledge
+
+Analog Coyote will maintain Ascolta for five years from 3.0.0, until December 2031.
+Maintenance means: it keeps building and running on supported 64-bit Windows, crashes and
+wrong results that are reported and reproduced get fixed, and its dependencies are kept
+patched. It does not mean new features on request, or a response time: support stays
+as-is and voluntary.

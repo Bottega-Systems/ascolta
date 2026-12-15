@@ -42,7 +42,7 @@ MIN_ONSET_PEAK = 20.0
 
 #: With no onsets to time, confidence is multiplied by this on every call (the analyser
 #: calls about twice a second), and the reading is dropped once it falls under
-#: FADE_CLEAR. From 0.9 that unlocks in about 2.5 s and clears in about 10 s.
+#: FADE_CLEAR. From 0.9 that unlocks in about 2.5 s and clears in about 7 s (14 calls).
 FADE_PER_CALL = 0.85
 FADE_CLEAR = 0.1
 
