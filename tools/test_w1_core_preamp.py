@@ -61,6 +61,12 @@ def test_conversions() -> None:
     check("lin_to_db of zero or a negative gain is the bottom of the range, not -inf",
           lin_to_db(0.0) == GAIN_MIN_DB and lin_to_db(-1.0) == GAIN_MIN_DB)
     check("the ceiling is -0.3 dBFS", abs(20 * np.log10(CEILING) + 0.3) < 1e-9)
+    from ascolta.core.preamp import _clamp_db
+    check("a gain that is not a number (NaN, +inf, -inf) is unity, 0 dB, not +12 dB",
+          all(_clamp_db(v) == 0.0 for v in (float("nan"), float("inf"), float("-inf"))),
+          str([_clamp_db(v) for v in (float("nan"), float("inf"), float("-inf"))]))
+    check("finite gains still clamp to the PRE range",
+          (_clamp_db(99), _clamp_db(-99), _clamp_db(3.5)) == (GAIN_MAX_DB, GAIN_MIN_DB, 3.5))
 
 
 def test_manual_gain() -> None:

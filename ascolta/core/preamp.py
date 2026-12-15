@@ -62,7 +62,12 @@ def lin_to_db(lin: float) -> float:
 
 
 def _clamp_db(db: float) -> float:
-    return max(GAIN_MIN_DB, min(GAIN_MAX_DB, float(db)))
+    """Clamp a PRE gain in dB to its range. NaN or infinity is unity gain (0 dB), never the
+    loudest setting: max(lo, min(hi, nan)) would return the top of the range."""
+    db = float(db)
+    if not np.isfinite(db):
+        return 0.0
+    return max(GAIN_MIN_DB, min(GAIN_MAX_DB, db))
 
 
 class Preamp:
