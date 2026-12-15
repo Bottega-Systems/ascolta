@@ -1,0 +1,263 @@
+"""The three buffers between the capture thread and everything else.
+
+AnalysisRing (mono, newest-window, overwrite-oldest), HistoryRing (all channels, for
+Catch) and BlockQueue (bounded, counts what it drops). Exact contents are checked with
+ramps, so a read that is off by one sample fails.
+
+No sound card needed. Usage: python tools/test_w1_core_ringbuffer.py
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import numpy as np
+
+from ascolta.core.ringbuffer import AnalysisRing, BlockQueue, HistoryRing
+
+failures: list[str] = []
+known: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    print(f"  {'PASS' if ok else 'FAIL'}  {name}{('  -- ' + detail) if detail else ''}")
+    if not ok:
+        failures.append(name)
+
+
+def check_known(name: str, ok: bool, finding: str, detail: str = "") -> None:
+    """A check that asserts the correct behaviour for a reported finding. It does not
+    count toward the exit code: it says KNOWN-FAIL until the finding is fixed."""
+    print(f"  {'KNOWN-PASS' if ok else 'KNOWN-FAIL'}  [{finding}] {name}"
+          f"{('  -- ' + detail) if detail else ''}")
+    if not ok:
+        known.append(f"{finding}: {name}")
+
+
+def ramp(start: int, count: int) -> np.ndarray:
+    return np.arange(start, start + count, dtype=np.float32)
+
+
+def test_analysis_ring() -> None:
+    print("AnalysisRing")
+    ring = AnalysisRing(100)
+    check("a new ring is empty and reports its capacity",
+          ring.capacity == 100 and ring.total_written == 0)
+    check("latest() is None until enough has been written", ring.latest(10) is None)
+
+    ring.write(ramp(0, 30))
+    got = ring.latest(10)
+    check("latest() returns the newest samples in order",
+          got is not None and np.array_equal(got, ramp(20, 10)))
+    check("latest() of exactly what was written returns all of it",
+          np.array_equal(ring.latest(30), ramp(0, 30)))
+    check("latest() of one more than was written is None", ring.latest(31) is None)
+
+    ring.write(ramp(30, 90))  # wraps: 120 written into 100
+    check("total_written counts every sample, past the wrap", ring.total_written == 120)
+    check("latest() across the wrap point is contiguous",
+          np.array_equal(ring.latest(100), ramp(20, 100)))
+    check("latest() of a short window after a wrap",
+          np.array_equal(ring.latest(25), ramp(95, 25)))
+
+    out = np.empty(25, dtype=np.float32)
+    back = ring.latest(25, out)
+    check("latest() fills and returns the caller's buffer", back is out)
+    wrong = np.empty(7, dtype=np.float32)
+    back = ring.latest(25, wrong)
+    check("latest() ignores a buffer of the wrong length",
+          back is not wrong and back.shape == (25,))
+
+    try:
+        ring.latest(101)
+        raised = False
+    except ValueError:
+        raised = True
+    check("latest() of more than the capacity raises ValueError", raised)
+
+    ring.write(np.zeros(0, dtype=np.float32))
+    check("an empty write changes nothing", ring.total_written == 120)
+
+    # A block longer than the ring keeps only its tail.
+    ring.write(ramp(1000, 250))
+    check("a block longer than the ring is counted in full", ring.total_written == 370)
+    check_known("a block longer than the ring keeps its newest samples, in order",
+                np.array_equal(ring.latest(100), ramp(1150, 100)), "F-RING-1",
+                "the tail is stored at index 0 but read from total_written % capacity")
+
+    # After an over-long block the write position must still agree with the counter:
+    # the next small block has to land right after the tail, not somewhere inside it.
+    ring.write(ramp(5000, 10))
+    expect = np.concatenate([ramp(1160, 90), ramp(5000, 10)])
+    check_known("a small block after an over-long one is read back in order",
+                np.array_equal(ring.latest(100), expect), "F-RING-1",
+                "latest(100) is not the last 100 samples written")
+
+    ring.reset()
+    check("reset() empties the ring",
+          ring.total_written == 0 and ring.latest(1) is None)
+
+
+def test_analysis_ring_ranges() -> None:
+    print("AnalysisRing.read_range")
+    ring = AnalysisRing(64)
+    ring.write(ramp(0, 50))
+    check("read_range() returns the exact absolute range",
+          np.array_equal(ring.read_range(10, 20), ramp(10, 20)))
+    check("read_range() of audio not written yet is None", ring.read_range(40, 20) is None)
+    check("read_range() of zero or negative length is None",
+          ring.read_range(0, 0) is None and ring.read_range(0, -4) is None)
+    check("read_range() longer than the ring is None", ring.read_range(0, 65) is None)
+
+    ring.write(ramp(50, 50))  # 100 written, the first 36 are gone
+    check("read_range() of overwritten audio is None", ring.read_range(35, 10) is None)
+    check("read_range() at the oldest surviving sample works",
+          np.array_equal(ring.read_range(36, 10), ramp(36, 10)))
+    check("read_range() across the wrap point is contiguous",
+          np.array_equal(ring.read_range(60, 40), ramp(60, 40)))
+    out = np.empty(40, dtype=np.float32)
+    check("read_range() fills the caller's buffer", ring.read_range(60, 40, out) is out)
+
+
+def test_analysis_ring_tear() -> None:
+    print("AnalysisRing under a writer thread")
+    ring = AnalysisRing(4096)
+    stop = threading.Event()
+    counter = {"n": 0}
+
+    def writer() -> None:
+        while not stop.is_set():
+            n = counter["n"]
+            # Values wrap at 65536 so they stay exact in float32 however long this runs.
+            ring.write(ramp(n % 65536, 256))
+            counter["n"] = n + 256
+
+    thread = threading.Thread(target=writer, daemon=True)
+    thread.start()
+    bad = 0
+    reads = 0
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        got = ring.latest(1024)
+        if got is None:
+            continue
+        reads += 1
+        # Every sample is its own index (mod 65536), so a torn read shows as a step
+        # that is neither +1 nor the wrap.
+        steps = np.diff(got)
+        if not np.all((steps == 1.0) | (steps == -65535.0)):
+            bad += 1
+    stop.set()
+    thread.join(2.0)
+    check("a read is never a mixture of two moments (ramp stays a ramp)",
+          reads > 50 and bad == 0, f"{bad} torn of {reads} reads")
+
+
+def test_history_ring() -> None:
+    print("HistoryRing")
+    ring = HistoryRing(50, 2)
+    check("capacity and channels are as given", ring.capacity == 50 and ring.channels == 2)
+    tiny = HistoryRing(0, 0)
+    check("zero frames or channels are raised to one",
+          tiny.capacity == 1 and tiny.channels == 1)
+
+    def stereo(start: int, count: int) -> np.ndarray:
+        left = ramp(start, count)
+        return np.stack([left, -left], axis=1)
+
+    ring.write(stereo(0, 30))
+    got = ring.read_range(5, 10)
+    check("read_range() returns both channels, exact",
+          got is not None and np.array_equal(got, stereo(5, 10)))
+    empty = ring.read_range(0, 0)
+    check("a zero-length read is an empty (0, channels) array, not None",
+          empty is not None and empty.shape == (0, 2))
+    check("a read past what was written is None", ring.read_range(25, 10) is None)
+    check("a read longer than the ring is None", ring.read_range(0, 51) is None)
+
+    ring.write(np.zeros((10, 3), dtype=np.float32))
+    check("a block with the wrong channel count is ignored", ring.total_written == 30)
+
+    ring.write(stereo(30, 40))  # 70 written into 50
+    check("a read across the wrap point is contiguous",
+          np.array_equal(ring.read_range(20, 50), stereo(20, 50)))
+    check("a read of overwritten frames is None", ring.read_range(19, 10) is None)
+
+    mono = HistoryRing(16, 1)
+    mono.write(ramp(0, 8))  # 1-D block into a one-channel ring
+    check("a 1-D block is taken as one channel",
+          mono.total_written == 8 and np.array_equal(mono.read_range(0, 8)[:, 0], ramp(0, 8)))
+
+    big = HistoryRing(16, 1)
+    big.write(ramp(0, 40))
+    check("a block longer than the ring is counted in full", big.total_written == 40)
+    got = big.read_range(24, 16)
+    check_known("a block longer than the ring keeps its newest frames, in order",
+                got is not None and np.array_equal(got[:, 0], ramp(24, 16)), "F-RING-1",
+                "the tail is stored at index 0 but read from total_written % capacity")
+    big.write(ramp(40, 4))
+    got = big.read_range(28, 16)
+    check_known("a small block after an over-long one is read back in order",
+                got is not None and np.array_equal(got[:, 0], ramp(28, 16)), "F-RING-1",
+                "the frames come back out of order")
+
+    src = stereo(0, 10)
+    copy_ring = HistoryRing(32, 2)
+    copy_ring.write(src)
+    src[:] = 99.0
+    check("the ring holds a copy, not a view of the caller's block",
+          np.array_equal(copy_ring.read_range(0, 10), stereo(0, 10)))
+
+
+def test_block_queue() -> None:
+    print("BlockQueue")
+    queue = BlockQueue(max_blocks=3)
+    check("an empty queue has depth 0 and returns None at once",
+          queue.depth == 0 and queue.get_nowait() is None)
+    started = time.monotonic()
+    got = queue.get(timeout=0.05)
+    waited = time.monotonic() - started
+    check("get() waits for its timeout, then returns None",
+          got is None and 0.03 <= waited < 1.0, f"{waited * 1000:.0f} ms")
+
+    blocks = [np.full((10, 2), i, dtype=np.float32) for i in range(5)]
+    accepted = [queue.put(block) for block in blocks]
+    check("put() accepts up to the bound and refuses the rest",
+          accepted == [True, True, True, False, False])
+    check("dropped blocks and frames are counted",
+          queue.dropped_blocks == 2 and queue.dropped_frames == 20)
+    check("depth is the number waiting", queue.depth == 3)
+    order = [int(queue.get_nowait()[0, 0]) for _ in range(3)]
+    check("blocks come out first in, first out", order == [0, 1, 2])
+    check("the block handed back is the object that was put",
+          queue.put(blocks[0]) and queue.get_nowait() is blocks[0])
+
+    queue.put(blocks[0])
+    queue.reset()
+    check("reset() empties the queue and clears the drop counts",
+          queue.depth == 0 and queue.dropped_blocks == 0 and queue.dropped_frames == 0)
+
+
+def main() -> int:
+    test_analysis_ring()
+    test_analysis_ring_ranges()
+    test_analysis_ring_tear()
+    test_history_ring()
+    test_block_queue()
+    print()
+    if known:
+        print(f"{len(known)} known finding(s) still open: {', '.join(known)}")
+    if failures:
+        print(f"{len(failures)} FAILED: {', '.join(failures)}")
+        return 1
+    print("all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
