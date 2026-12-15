@@ -1,0 +1,21 @@
+{
+  "_why": [
+    "The glossary of dead words; tools/stale_check.py reads it.",
+    "A term here is something that READS AS LIVE and is not: an old product name, a renamed",
+    "character, a cut feature. ERROR fails CI; WARN needs eyes and doesn't.",
+    "`history` files are exempt whole: they are the record of the word dying.",
+    "A legitimate live mention is allowed one line at a time in stale_allow.json."
+  ],
+  "history": [
+    "docs/REVIEW.md"
+  ],
+  "terms": [
+    {
+      "term": "audioforge",
+      "live": "Ascolta (renamed 2026-09-26)",
+      "severity": "error",
+      "why": "the app was renamed before launch; the old name reads as the current one",
+      "case_sensitive": false
+    }
+  ]
+}

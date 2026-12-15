@@ -1,0 +1,48 @@
+name: docs
+
+# The doc checks. Both run on EVERY pull request (no path filters), because a
+# ruleset on main can require the `stamp` and `references` jobs by name, and a required
+# check that never runs leaves the merge waiting forever. `stamp` checks that
+# CLAUDE.md opens with the warning label; `references` checks that no doc points at a
+# file that is not there and that no dead word reads as live.
+
+# Pull requests, plus pushes to main only: a branch push already gets its pull
+# request's run.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stamp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned by commit as tests.yml is
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: The doc checks can still go red
+        run: python tools/doc_check.py --selftest
+      - name: CLAUDE.md opens with the warning label, under its cap
+        run: python tools/doc_check.py --label
+
+  references:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1, pinned by commit as tests.yml is
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12'
+      - name: Nothing points at a file that is not there
+        run: python tools/doc_check.py --refs
+
+      # A dead word that still reads as live (the app's old name, say) is the same
+      # failure one layer up. The selftest plants one and proves the check goes red.
+      - name: The stale-word check can still go red
+        run: python tools/stale_check.py --selftest
+      - name: No dead word reads as live
+        run: python tools/stale_check.py

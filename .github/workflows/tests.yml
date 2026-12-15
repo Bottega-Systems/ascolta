@@ -1,0 +1,91 @@
+# Ascolta CI -- the tests that need no sound card, and a real build.
+#
+# WHAT RUNS HERE: everything that can run on a machine with no audio hardware.
+# The DSP, the tuning scope and the DAW bridge are all driven by SYNTHESISED signals
+# whose key, tempo and notes are known by construction, so a runner with no sound
+# card can check them properly. Then the executable is built and its contents are
+# checked against THIRD_PARTY_NOTICES.md.
+#
+# WHAT DOES NOT RUN HERE, and has to be done by hand before a release -- see
+# docs/RELEASE.md: `smoke_core.py` and `test_gui_flow.py` record from a real device,
+# and `Ascolta.exe --selftest` is the check a user runs on their own hardware.
+# A green run here is NOT evidence that capture works.
+#
+# Actions are pinned by commit, not by tag. A tag can be moved; a commit cannot.
+
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: "3.11"
+
+      - name: Install the pinned set
+        run: python -m pip install -r requirements-lock.txt
+
+      - name: DSP against synthesised music
+        run: python tools/test_dsp.py
+
+      - name: Tuning scope maths
+        run: python tools/test_scope.py
+
+      - name: DAW bridge transport
+        run: python tools/test_bridge.py
+
+      # The app's own tools that need no sound card: Catch, the writer, the preamp, and
+      # the window itself (looks, the scope's octaves, the displays, the start-up
+      # screen), drawn by Qt's offscreen platform with monitoring off. One step each,
+      # so a failure names its tool. test_sizes stays local: it takes about 25 minutes.
+      - name: Catch and its splice
+        run: python tools/test_catch.py
+        env: { QT_QPA_PLATFORM: offscreen, ASCOLTA_NO_TOUR: "1" }
+
+      - name: Crash-safe WAVs and long takes
+        run: python tools/test_writer_safe.py
+        env: { QT_QPA_PLATFORM: offscreen, ASCOLTA_NO_TOUR: "1" }
+
+      - name: PRE and the clip guard
+        run: python tools/test_preamp.py
+        env: { QT_QPA_PLATFORM: offscreen, ASCOLTA_NO_TOUR: "1" }
+
+      - name: Looks, rebuilds, the tour and settings
+        run: python tools/test_looks.py
+        env: { QT_QPA_PLATFORM: offscreen, ASCOLTA_NO_TOUR: "1" }
+
+      - name: The scope's octaves and layout
+        run: python tools/test_octaves.py
+        env: { QT_QPA_PLATFORM: offscreen, ASCOLTA_NO_TOUR: "1" }
+
+      - name: Displays and the LCD pack
+        run: python tools/test_displays.py
+        env: { QT_QPA_PLATFORM: offscreen, ASCOLTA_NO_TOUR: "1" }
+
+      - name: The start-up screen
+        run: python tools/test_splash.py
+        env: { QT_QPA_PLATFORM: offscreen, ASCOLTA_NO_TOUR: "1" }
+
+      - name: The bundle check's own rules
+        run: python tools/test_check_bundle.py
+
+      - name: Build the executable
+        run: python -m PyInstaller Ascolta.spec --noconfirm
+
+      - name: Check what the executable ships
+        run: python tools/check_bundle.py dist/Ascolta.exe
+
+      # The executable is not uploaded from this workflow. A release is built and
+      # attached by hand, and checked with `check_bundle.py` like every other build.

@@ -1,0 +1,34 @@
+#!/bin/sh
+# Refuse a direct push to main. GitHub will not do this for us.
+#
+# Rulesets are not enforced on private repositories below a paid tier, so the
+# guardrail lives here as well: same effect, no subscription, and it runs on
+# every clone that has `core.hooksPath` set -- including the cloud seats.
+#
+# WHAT IT DOES NOT DO: it cannot review a diff or run CI. Those still happen in
+# the pull request. This only stops the one mistake a tired person makes at 11pm,
+# which is pushing straight to the trunk because the branch felt like a formality.
+#
+# Override, when you genuinely mean it:   git push --no-verify
+# Enable on a fresh clone:                git config core.hooksPath tools/githooks
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+    case "$remote_ref" in
+        refs/heads/main)
+            echo ""
+            echo "  REFUSED: direct push to main."
+            echo ""
+            echo "  main takes merges from pull requests, not pushes. Branch it:"
+            echo ""
+            echo "      git checkout -b <branch-name>"
+            echo "      git push -u origin <branch-name>"
+            echo ""
+            echo "  ...then open the PR. CI runs there and you get to read the diff"
+            echo "  before it lands, which is the whole point."
+            echo ""
+            echo "  If you really mean it:  git push --no-verify"
+            echo ""
+            exit 1
+            ;;
+    esac
+done
+exit 0

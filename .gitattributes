@@ -1,0 +1,10 @@
+# Normalise line endings in the repository, check out native on each platform.
+* text=auto
+
+# Binary resources: never touch these.
+*.ttf binary
+*.ico binary
+*.png binary
+*.wav binary
+*.flac binary
+*.ogg binary

@@ -1,0 +1,455 @@
+"""The analysis thread: one audio ring in, one immutable snapshot out.
+
+Three cadences run inside a single thread, because they need very different windows:
+
+| stage            | window   | rate    | why                                          |
+|------------------|----------|---------|----------------------------------------------|
+| spectrum         | 4096     | ~60 Hz  | must feel instant                            |
+| CQT / notes/chord| 32768    | ~14 Hz  | needs 0.7 s to resolve a bass note           |
+| onset flux       | 2048/512 | ~94 Hz  | contiguous frames, drives tempo              |
+| tempo            | 12 s     | ~2 Hz   | autocorrelation over a long envelope         |
+
+The UI never touches any of this; it reads `latest()`, which returns a frozen snapshot
+that is swapped in atomically.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from ..core.ringbuffer import AnalysisRing
+from ..logging_setup import get_logger
+from .chords import ChordDetector, ChordEstimate
+from .cqt import ConstantQ, build_chroma_matrix, estimate_tuning
+from .key import KeyAnalyzer, KeyEstimate
+from .scope import ScopeAnalyzer, ScopeFrame
+from .spectrum import SpectrumAnalyzer
+from .tempo import OnsetTracker, TempoAnalyzer, TempoEstimate
+from .tones import DetectedNote, NoteTracker, ToneDetector
+
+log = get_logger("analyzer")
+
+#: Below this RMS the input is treated as silence and detectors are allowed to idle.
+SILENCE_RMS = 2.5e-4
+
+
+@dataclass(frozen=True)
+class AnalysisSnapshot:
+    timestamp: float = 0.0
+    sample_rate: int = 48000
+    active: bool = False
+    silent: bool = True
+    rms_db: float = -120.0
+
+    spectrum: np.ndarray = field(default_factory=lambda: np.zeros(31, dtype=np.float32))
+    spectrum_peaks: np.ndarray = field(default_factory=lambda: np.zeros(31, dtype=np.float32))
+    spectrum_db: np.ndarray = field(default_factory=lambda: np.zeros(31, dtype=np.float32))
+    band_centres: np.ndarray = field(default_factory=lambda: np.zeros(31, dtype=np.float32))
+
+    chroma: np.ndarray = field(default_factory=lambda: np.zeros(12, dtype=np.float32))
+    notes: tuple[DetectedNote, ...] = ()
+    chord: ChordEstimate = field(default_factory=ChordEstimate)
+    key: KeyEstimate = field(default_factory=KeyEstimate)
+    tempo: TempoEstimate = field(default_factory=TempoEstimate)
+    tuning_cents: float = 0.0
+    cpu_ms: float = 0.0
+
+    #: High-resolution constant-Q for the tuning scope. Only produced while the scope
+    #: is the visible analyser view, so the cost is not paid when nothing shows it.
+    scope: ScopeFrame = field(default_factory=ScopeFrame)
+
+
+class AnalysisEngine(threading.Thread):
+    def __init__(
+        self,
+        ring: AnalysisRing,
+        bands: int = 31,
+        fft_size: int = 4096,
+        reference: float = 440.0,
+        chord_sensitivity: float = 0.5,
+        tempo_range: tuple[int, int] = (60, 200),
+        floor_db: float = -78.0,
+        spectrum_range: tuple[float, float] = (25.0, 20000.0),
+    ) -> None:
+        super().__init__(name="dsp-analysis", daemon=True)
+        self.ring = ring
+        self.bands = int(bands)
+        self.fft_size = int(fft_size)
+        self.reference = float(reference)
+        self.chord_sensitivity = float(chord_sensitivity)
+        self.tempo_range = tempo_range
+        self.floor_db = float(floor_db)
+        #: Display range for the band meter only. The CQT, the tone detector and the
+        #: tempo tracker always see the full spectrum: narrowing what is drawn must
+        #: never narrow what is measured, or a note whose harmonics fall outside the
+        #: chosen range stops being recognised as a note at all.
+        self.spectrum_range = spectrum_range
+
+        self._running = threading.Event()
+        self._snapshot = AnalysisSnapshot()
+        self._sample_rate = 0
+        self._rebuild_lock = threading.Lock()
+
+        # Built lazily once the stream's sample rate is known.
+        self._spectrum: SpectrumAnalyzer | None = None
+        self._cqt: ConstantQ | None = None
+        self._chroma_matrix: np.ndarray | None = None
+        self._tones: ToneDetector | None = None
+        self._onsets: OnsetTracker | None = None
+        self._tempo: TempoAnalyzer | None = None
+        self.chords = ChordDetector(stability=3)
+        self.keys = KeyAnalyzer()
+        self.notes = NoteTracker()
+        self.scope = ScopeAnalyzer()
+        self._chroma_average: np.ndarray | None = None
+
+        #: Set by the UI: the scope only costs anything while it is on screen.
+        self.scope_enabled = False
+        self.scope_fine = False
+
+        self._cursor = 0
+        self._spectrum_buffer: np.ndarray | None = None
+        self._cqt_buffer: np.ndarray | None = None
+        self._onset_buffer: np.ndarray | None = None
+        self._cqt_window: np.ndarray | None = None
+
+        self._last_spectrum = 0.0
+        self._last_cqt = 0.0
+        self._last_tempo = 0.0
+        self._last_key = 0.0
+        self._last_scope = 0.0
+        self._cost_ms = 0.0
+
+    # ------------------------------------------------------------------ public
+
+    def latest(self) -> AnalysisSnapshot:
+        return self._snapshot
+
+    def scope_window_seconds(self, sample_rate: int, fine: bool) -> float:
+        """Length of the scope's analysis window at this rate, as the scope will use it."""
+        rate = int(sample_rate) if sample_rate and sample_rate > 0 else 48000
+        n_fft = ScopeAnalyzer.window_size(rate, fine, _cqt_size(rate))
+        return n_fft / float(rate)
+
+    def stop(self) -> None:
+        self._running.clear()
+
+    def reset(self) -> None:
+        """Forget musical context (used when the source changes)."""
+        with self._rebuild_lock:
+            self.chords.reset()
+            self.keys.reset()
+            self.notes.reset()
+            self._chroma_average = None
+            if self._tempo:
+                self._tempo.reset()
+            if self._onsets:
+                self._onsets.reset()
+            if self._spectrum:
+                self._spectrum.reset()
+            self._cursor = self.ring.total_written
+            self._snapshot = AnalysisSnapshot()
+
+    def set_spectrum_range(self, low: float, high: float) -> None:
+        """Retune the band meter without disturbing anything else.
+
+        Deliberately not routed through `configure`, which invalidates the sample rate
+        and so rebuilds the constant-Q kernels and resets the key, chord and note
+        state. That is the right response to a change of tuning reference; it is an
+        absurd response to someone clicking BASS, who would watch the key readout blank
+        and spend the next ten seconds working itself out again.
+        """
+        with self._rebuild_lock:
+            self.spectrum_range = (float(low), float(high))
+            if self._spectrum is None or self._sample_rate <= 0:
+                return
+            self._spectrum = SpectrumAnalyzer(
+                self._sample_rate,
+                n_fft=self.fft_size,
+                bands=self.bands,
+                f_low=self.spectrum_range[0],
+                f_high=self.spectrum_range[1],
+                floor_db=self.floor_db,
+            )
+
+    def configure(
+        self,
+        bands: int | None = None,
+        fft_size: int | None = None,
+        reference: float | None = None,
+        chord_sensitivity: float | None = None,
+        tempo_range: tuple[int, int] | None = None,
+        floor_db: float | None = None,
+        spectrum_range: tuple[float, float] | None = None,
+    ) -> None:
+        with self._rebuild_lock:
+            if bands is not None:
+                self.bands = int(bands)
+            if fft_size is not None:
+                self.fft_size = int(fft_size)
+            if reference is not None:
+                self.reference = float(reference)
+            if chord_sensitivity is not None:
+                self.chord_sensitivity = float(chord_sensitivity)
+                if self._tones:
+                    self._tones.sensitivity = self.chord_sensitivity
+            if tempo_range is not None:
+                self.tempo_range = tempo_range
+            if floor_db is not None:
+                self.floor_db = float(floor_db)
+            if spectrum_range is not None:
+                self.spectrum_range = spectrum_range
+            self._sample_rate = 0  # force a rebuild on the next frame
+
+    # ------------------------------------------------------------------- setup
+
+    def _rebuild(self, sample_rate: int) -> None:
+        started = time.perf_counter()
+        self._spectrum = SpectrumAnalyzer(
+            sample_rate,
+            n_fft=self.fft_size,
+            bands=self.bands,
+            f_low=self.spectrum_range[0],
+            f_high=self.spectrum_range[1],
+            floor_db=self.floor_db,
+        )
+        self._cqt = ConstantQ(sample_rate, n_fft=_cqt_size(sample_rate), align="right")
+        self._chroma_matrix = build_chroma_matrix(self._cqt, reference=self.reference)
+        self._tones = ToneDetector(
+            self._cqt, sensitivity=self.chord_sensitivity, reference=self.reference
+        )
+        self._onsets = OnsetTracker(sample_rate, window=2048, hop=512)
+        self._tempo = TempoAnalyzer(
+            self._onsets.frame_rate,
+            min_bpm=self.tempo_range[0],
+            max_bpm=self.tempo_range[1],
+        )
+        # None, not a Hanning: the kernels are right-aligned so the newest audio sits
+        # under what would be the taper. Each atom carries its own window already.
+        self._cqt_window = None
+        self._spectrum_buffer = np.empty(self.fft_size, dtype=np.float32)
+        self._cqt_buffer = np.empty(self._cqt.n_fft, dtype=np.float32)
+        self._onset_buffer = np.empty(self._onsets.window_size, dtype=np.float32)
+
+        self._sample_rate = sample_rate
+        self._cursor = self.ring.total_written
+        self.chords.reset()
+        self.keys.reset()
+        self.notes.reset()
+        self._chroma_average = None
+        self.scope.reset()  # kernels are rate-specific
+        log.info(
+            "Analyzer built for %d Hz: %d bands, CQT %d bins / %d-point (%.0f ms)",
+            sample_rate,
+            self.bands,
+            self._cqt.n_bins,
+            self._cqt.n_fft,
+            (time.perf_counter() - started) * 1000,
+        )
+
+    # -------------------------------------------------------------------- loop
+
+    def run(self) -> None:
+        self._running.set()
+        log.info("Analysis thread started")
+        while self._running.is_set():
+            try:
+                self._tick()
+            except Exception:
+                log.exception("Analysis frame failed")
+                time.sleep(0.2)
+            time.sleep(0.004)
+        log.info("Analysis thread stopped")
+
+    def _tick(self) -> None:
+        rate = int(self.ring.sample_rate)
+        if rate <= 0:
+            time.sleep(0.05)
+            return
+
+        with self._rebuild_lock:
+            if rate != self._sample_rate:
+                self._rebuild(rate)
+
+            assert self._spectrum and self._cqt and self._tones and self._onsets
+            assert self._tempo is not None
+
+            now = time.monotonic()
+            started = time.perf_counter()
+            previous = self._snapshot
+
+            # ---- onset envelope: contiguous, hop-aligned, catch up if behind
+            self._advance_onsets()
+
+            # ---- spectrum: newest window, as often as we can afford
+            spectrum_dt = now - (self._last_spectrum or now - 0.016)
+            samples = self.ring.latest(self.fft_size, self._spectrum_buffer)
+            if samples is None:
+                return
+            self._last_spectrum = now
+
+            rms = float(np.sqrt(np.mean(np.square(samples))))
+            silent = rms < SILENCE_RMS
+            rms_db = 20.0 * np.log10(max(rms, 1e-12))
+
+            values = self._spectrum.analyse(samples, dt=max(1e-3, spectrum_dt))
+
+            chroma = previous.chroma
+            notes = previous.notes
+            chord = previous.chord
+            key = previous.key
+            tuning = previous.tuning_cents
+            tempo = previous.tempo
+
+            # ---- harmonic analysis at a slower cadence
+            if now - self._last_cqt >= 0.07:
+                self._last_cqt = now
+                window = self.ring.latest(self._cqt.n_fft, self._cqt_buffer)
+                if window is not None and not silent:
+                    magnitudes = self._cqt.transform(window, self._cqt_window)
+                    # One noise-floor subtraction feeds everything harmonic: the same
+                    # cleaned spectrum decides the notes, the chord and the key, so
+                    # they cannot disagree about what is actually sounding.
+                    cleaned = self._tones.clean(magnitudes)
+                    tuning = 0.85 * tuning + 0.15 * estimate_tuning(
+                        self._cqt, cleaned, self.reference
+                    )
+                    # Deliberately *not* log-compressed. Compressed chroma (CENS and
+                    # friends) is the textbook choice and it measurably loses here:
+                    # once the noise floor has been subtracted, what is left is mostly
+                    # partials, and compression lifts the small residue back up into
+                    # the profile. Measured across both profiles it cost 2-8 points of
+                    # key accuracy and up to 18 of chord accuracy, worsening all the
+                    # way up the range, so the linear fold stays.
+                    raw_chroma = (self._chroma_matrix @ cleaned).astype(np.float32)
+                    total = float(raw_chroma.sum())
+                    chroma = raw_chroma / total if total > 0 else raw_chroma
+
+                    # Average chroma over roughly a third of a second before matching.
+                    # A single frame catches passing tones and the moment of a strum;
+                    # a chord is by definition the thing that persists through those.
+                    #
+                    # The averaging adapts: when the incoming chroma stops resembling
+                    # the running average the harmony has actually moved, and holding
+                    # onto the old one just delays the new chord by a beat. So the
+                    # smoothing is heavy while the harmony is steady and nearly absent
+                    # at the moment it changes.
+                    if self._chroma_average is None:
+                        self._chroma_average = chroma.copy()
+                    else:
+                        settled = self._chroma_average
+                        denominator = float(
+                            np.linalg.norm(settled) * np.linalg.norm(chroma)
+                        )
+                        similarity = (
+                            float(np.dot(settled, chroma)) / denominator
+                            if denominator > 1e-9
+                            else 1.0
+                        )
+                        alpha = float(np.clip(0.34 + 2.2 * (1.0 - similarity), 0.34, 0.92))
+                        self._chroma_average = (
+                            (1.0 - alpha) * settled + alpha * chroma
+                        ).astype(np.float32)
+
+                    detected = self._tones.detect(
+                        cleaned, tuning_cents=tuning, denoise=False
+                    )
+                    tracked = self.notes.update(detected, now)
+                    notes = tuple(tracked)
+                    bass = -1
+                    if tracked:
+                        bass = min(tracked, key=lambda note: note.midi).pitch_class
+                    chord = self.chords.detect(self._chroma_average, bass)
+                    key = self.keys.push(chroma, dt=now - (self._last_key or now))
+                    self._last_key = now
+                elif silent:
+                    notes = tuple(self.notes.update([], now))
+                    self._chroma_average = None
+                    chord = self.chords.detect(np.zeros(12, dtype=np.float32))
+
+            # ---- tempo, over the whole envelope
+            if now - self._last_tempo >= 0.5:
+                self._last_tempo = now
+                tempo = self._tempo.analyse(self._onsets.array())
+
+            # ---- tuning scope, only while it is the visible view
+            scope = previous.scope
+            if self.scope_enabled:
+                base = _cqt_size(rate)
+                n_fft = self.scope.window_size(rate, self.scope_fine, base)
+                interval = 0.14 if self.scope_fine else 0.09
+                if now - self._last_scope >= interval:
+                    self._last_scope = now
+                    produced = self.scope.analyse(
+                        self.ring, rate, n_fft, self.scope_fine
+                    )
+                    if produced is not None:
+                        scope = produced
+            elif scope.valid:
+                scope = ScopeFrame()
+
+            self._cost_ms = 0.85 * self._cost_ms + 0.15 * (
+                (time.perf_counter() - started) * 1000.0
+            )
+
+            self._snapshot = AnalysisSnapshot(
+                timestamp=now,
+                sample_rate=rate,
+                active=True,
+                silent=silent,
+                rms_db=float(rms_db),
+                spectrum=values.copy(),
+                spectrum_peaks=self._spectrum.peaks.copy(),
+                spectrum_db=self._spectrum.db.copy(),
+                band_centres=self._spectrum.centres.astype(np.float32),
+                chroma=chroma,
+                notes=notes,
+                chord=chord,
+                key=key,
+                tempo=tempo,
+                tuning_cents=tuning,
+                cpu_ms=self._cost_ms,
+                scope=scope,
+            )
+
+    def _advance_onsets(self) -> None:
+        assert self._onsets is not None
+        tracker = self._onsets
+        window = tracker.window_size
+        hop = tracker.hop
+        total = self.ring.total_written
+
+        if self._cursor < total - self.ring.capacity + window:
+            # Fell too far behind (paused UI, heavy load): skip ahead and restart the
+            # envelope rather than analysing a gap as if it were music.
+            self._cursor = max(0, total - window)
+            tracker.reset()
+
+        processed = 0
+        while total - self._cursor >= hop and processed < 64:
+            self._cursor += hop
+            start = self._cursor - window
+            if start < 0:
+                continue
+            frame = self.ring.read_range(start, window, self._onset_buffer)
+            if frame is None:
+                self._cursor = max(0, total - window)
+                tracker.reset()
+                break
+            tracker.push(frame)
+            processed += 1
+
+
+def _cqt_size(sample_rate: int) -> int:
+    """Analysis window for the CQT: the power of two nearest 0.7 s.
+
+    Long enough to resolve a bass note, short enough that a chord change shows up
+    within a beat at any sensible tempo.
+    """
+    target = max(8192.0, sample_rate * 0.7)
+    size = 1 << int(round(np.log2(target)))
+    return int(min(max(size, 8192), 65536))

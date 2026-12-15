@@ -1,0 +1,38 @@
+# Runtime data (settings, logs, library index) — created next to the executable
+Ascolta Data/
+AudioForge Data/
+_smoke/
+
+# Recorded audio. Captures are the output of this program, not part of it, and they
+# are usually recordings of someone else's music.
+Scrapes/
+*.wav
+*.flac
+*.ogg
+
+# Screenshots and previews written by tools/
+shot.png
+preview*.png
+*.prof
+
+# Build output
+build/
+dist/
+*.spec.bak
+
+# Third-party SDKs, fetched by the commands in plugin/README.md. Kept out of the
+# repository so the clone stays small and their licences stay their own business.
+external/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv311/
+
+# Editor
+.vscode/
+.idea/
+
+# Ignore everything in ascolta/resources/fonts/, so a font dropped there stays out of git.
+ascolta/resources/fonts/
