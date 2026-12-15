@@ -92,7 +92,16 @@ class AnalysisEngine(threading.Thread):
         self._running = threading.Event()
         self._snapshot = AnalysisSnapshot()
         self._sample_rate = 0
+        #: Guards the analysers and the snapshot, and is held for one frame at a time.
+        #: The slow part of a rebuild (the constant-Q kernels) is done *outside* it, so a
+        #: call from the UI thread never waits on a kernel build.
         self._rebuild_lock = threading.Lock()
+        #: Bumped by a change of settings that needs a full rebuild, so a build that was
+        #: under way with the old settings is dropped instead of installed.
+        self._epoch = 0
+        self._spectrum_stale = False
+        self._tempo_stale = False
+        self._scope_rate = 0
 
         # Built lazily once the stream's sample rate is known.
         self._spectrum: SpectrumAnalyzer | None = None
@@ -167,14 +176,7 @@ class AnalysisEngine(threading.Thread):
             self.spectrum_range = (float(low), float(high))
             if self._spectrum is None or self._sample_rate <= 0:
                 return
-            self._spectrum = SpectrumAnalyzer(
-                self._sample_rate,
-                n_fft=self.fft_size,
-                bands=self.bands,
-                f_low=self.spectrum_range[0],
-                f_high=self.spectrum_range[1],
-                floor_db=self.floor_db,
-            )
+            self._build_spectrum()
 
     def configure(
         self,
@@ -186,70 +188,122 @@ class AnalysisEngine(threading.Thread):
         floor_db: float | None = None,
         spectrum_range: tuple[float, float] | None = None,
     ) -> None:
+        """Apply settings, disturbing only what each one touches.
+
+        The Settings dialog passes every value on every save. Only a changed tuning
+        reference needs the whole analyser rebuilt (and the key, chord and note state
+        forgotten); the meter's own settings rebuild the meter, the tempo range
+        rebuilds the tempo tracker, and chord sensitivity is a number on the detector.
+        """
         with self._rebuild_lock:
-            if bands is not None:
+            if bands is not None and int(bands) != self.bands:
                 self.bands = int(bands)
-            if fft_size is not None:
+                self._spectrum_stale = True
+            if fft_size is not None and int(fft_size) != self.fft_size:
                 self.fft_size = int(fft_size)
-            if reference is not None:
-                self.reference = float(reference)
+                self._spectrum_stale = True
+            if floor_db is not None and float(floor_db) != self.floor_db:
+                self.floor_db = float(floor_db)
+                self._spectrum_stale = True
+            if spectrum_range is not None and tuple(spectrum_range) != tuple(self.spectrum_range):
+                self.spectrum_range = spectrum_range
+                self._spectrum_stale = True
+            if tempo_range is not None and tuple(tempo_range) != tuple(self.tempo_range):
+                self.tempo_range = tempo_range
+                self._tempo_stale = True
             if chord_sensitivity is not None:
                 self.chord_sensitivity = float(chord_sensitivity)
                 if self._tones:
                     self._tones.sensitivity = self.chord_sensitivity
-            if tempo_range is not None:
-                self.tempo_range = tempo_range
-            if floor_db is not None:
-                self.floor_db = float(floor_db)
-            if spectrum_range is not None:
-                self.spectrum_range = spectrum_range
-            self._sample_rate = 0  # force a rebuild on the next frame
+            if reference is not None and float(reference) != self.reference:
+                self.reference = float(reference)
+                self._epoch += 1
+                self._sample_rate = 0  # force a full rebuild on the next frame
 
     # ------------------------------------------------------------------- setup
 
-    def _rebuild(self, sample_rate: int) -> None:
-        started = time.perf_counter()
+    def _build_spectrum(self) -> None:
+        """(Re)make the band meter alone. Caller holds the lock."""
         self._spectrum = SpectrumAnalyzer(
-            sample_rate,
+            self._sample_rate,
             n_fft=self.fft_size,
             bands=self.bands,
             f_low=self.spectrum_range[0],
             f_high=self.spectrum_range[1],
             floor_db=self.floor_db,
         )
-        self._cqt = ConstantQ(sample_rate, n_fft=_cqt_size(sample_rate), align="right")
-        self._chroma_matrix = build_chroma_matrix(self._cqt, reference=self.reference)
-        self._tones = ToneDetector(
-            self._cqt, sensitivity=self.chord_sensitivity, reference=self.reference
-        )
-        self._onsets = OnsetTracker(sample_rate, window=2048, hop=512)
-        self._tempo = TempoAnalyzer(
-            self._onsets.frame_rate,
-            min_bpm=self.tempo_range[0],
-            max_bpm=self.tempo_range[1],
-        )
-        # None, not a Hanning: the kernels are right-aligned so the newest audio sits
-        # under what would be the taper. Each atom carries its own window already.
-        self._cqt_window = None
         self._spectrum_buffer = np.empty(self.fft_size, dtype=np.float32)
-        self._cqt_buffer = np.empty(self._cqt.n_fft, dtype=np.float32)
-        self._onset_buffer = np.empty(self._onsets.window_size, dtype=np.float32)
+        self._spectrum_stale = False
 
-        self._sample_rate = sample_rate
-        self._cursor = self.ring.total_written
-        self.chords.reset()
-        self.keys.reset()
-        self.notes.reset()
-        self._chroma_average = None
-        self.scope.reset()  # kernels are rate-specific
-        log.info(
-            "Analyzer built for %d Hz: %d bands, CQT %d bins / %d-point (%.0f ms)",
-            sample_rate,
-            self.bands,
-            self._cqt.n_bins,
-            self._cqt.n_fft,
-            (time.perf_counter() - started) * 1000,
+    def _make_tempo(self, onsets: OnsetTracker) -> TempoAnalyzer:
+        return TempoAnalyzer(
+            onsets.frame_rate, min_bpm=self.tempo_range[0], max_bpm=self.tempo_range[1]
         )
+
+    def _rebuild(self, sample_rate: int) -> None:
+        """Build every analyser for this rate, then swap them in.
+
+        The constant-Q kernels take 150 ms at 48 kHz and over half a second at 96 kHz,
+        so they are made without the lock. The settings are read once up front and
+        the build is dropped if a change of reference arrives meanwhile.
+        """
+        started = time.perf_counter()
+        epoch = self._epoch
+        bands, fft_size, spectrum_range = self.bands, self.fft_size, self.spectrum_range
+        floor_db, reference = self.floor_db, self.reference
+        sensitivity = self.chord_sensitivity
+
+        spectrum = SpectrumAnalyzer(
+            sample_rate,
+            n_fft=fft_size,
+            bands=bands,
+            f_low=spectrum_range[0],
+            f_high=spectrum_range[1],
+            floor_db=floor_db,
+        )
+        cqt = ConstantQ(sample_rate, n_fft=_cqt_size(sample_rate), align="right")
+        chroma_matrix = build_chroma_matrix(cqt, reference=reference)
+        tones = ToneDetector(cqt, sensitivity=sensitivity, reference=reference)
+        onsets = OnsetTracker(sample_rate, window=2048, hop=512)
+
+        with self._rebuild_lock:
+            if epoch != self._epoch:
+                return  # settings moved while this was building: the next frame redoes it
+            self._spectrum = spectrum
+            self._cqt = cqt
+            self._chroma_matrix = chroma_matrix
+            self._tones = tones
+            self._tones.sensitivity = self.chord_sensitivity
+            self._onsets = onsets
+            self._tempo = self._make_tempo(onsets)
+            # None, not a Hanning: the kernels are right-aligned so the newest audio sits
+            # under what would be the taper. Each atom carries its own window already.
+            self._cqt_window = None
+            self._spectrum_buffer = np.empty(fft_size, dtype=np.float32)
+            self._cqt_buffer = np.empty(cqt.n_fft, dtype=np.float32)
+            self._onset_buffer = np.empty(onsets.window_size, dtype=np.float32)
+
+            self._sample_rate = sample_rate
+            self._spectrum_stale = (bands, fft_size, floor_db, spectrum_range) != (
+                self.bands, self.fft_size, self.floor_db, self.spectrum_range
+            )
+            self._tempo_stale = False
+            self._cursor = self.ring.total_written
+            self.chords.reset()
+            self.keys.reset()
+            self.notes.reset()
+            self._chroma_average = None
+            if self._scope_rate != sample_rate:
+                self.scope.reset()  # kernels are rate-specific
+                self._scope_rate = sample_rate
+            log.info(
+                "Analyzer built for %d Hz: %d bands, CQT %d bins / %d-point (%.0f ms)",
+                sample_rate,
+                bands,
+                cqt.n_bins,
+                cqt.n_fft,
+                (time.perf_counter() - started) * 1000,
+            )
 
     # -------------------------------------------------------------------- loop
 
@@ -271,9 +325,19 @@ class AnalysisEngine(threading.Thread):
             time.sleep(0.05)
             return
 
-        with self._rebuild_lock:
+        if rate != self._sample_rate:
+            self._rebuild(rate)
             if rate != self._sample_rate:
-                self._rebuild(rate)
+                return  # dropped because the settings moved; the next frame builds again
+
+        with self._rebuild_lock:
+            if self._sample_rate <= 0 or self._spectrum is None:
+                return  # a change of reference landed between the build and this frame
+            if self._spectrum_stale:
+                self._build_spectrum()
+            if self._tempo_stale and self._onsets is not None:
+                self._tempo = self._make_tempo(self._onsets)
+                self._tempo_stale = False
 
             assert self._spectrum and self._cqt and self._tones and self._onsets
             assert self._tempo is not None
@@ -387,7 +451,8 @@ class AnalysisEngine(threading.Thread):
                     produced = self.scope.analyse(
                         self.ring, rate, n_fft, self.scope_fine
                     )
-                    if produced is not None:
+                    if produced is not None and not (produced.building and scope.valid):
+                        # While a new kernel builds, the trace already on screen stays.
                         scope = produced
             elif scope.valid:
                 scope = ScopeFrame()

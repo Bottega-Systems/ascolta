@@ -309,17 +309,44 @@ def test_engine_basics() -> None:
     check("configure(chord_sensitivity) reaches the tone detector at once",
           engine._tones.sensitivity == 0.8)
     snapshot = tick(engine)
-    check_known("a change of chord sensitivity alone does not rebuild the detector kernels",
-                engine._cqt is cqt_before, "F-ANALYZER-2",
-                "every configure() zeroes the sample rate, so the next frame rebuilds everything")
-    check_known("... and does not forget the key the engine had worked out",
-                snapshot.key.valid and key_before.valid, "F-ANALYZER-2",
-                "key, chord, note and tempo state are reset by any settings save")
+    scope_before = engine.scope
+    check("[F-ANALYZER-2] a change of chord sensitivity alone does not rebuild the detector kernels",
+          engine._cqt is cqt_before and engine.scope is scope_before)
+    check("[F-ANALYZER-2] ... and does not forget the key the engine had worked out",
+          snapshot.key.valid and key_before.valid and snapshot.key.name == key_before.name)
+    engine.configure(bands=16, fft_size=2048, chord_sensitivity=0.8, tempo_range=(60, 200),
+                     floor_db=engine.floor_db, spectrum_range=engine.spectrum_range,
+                     reference=440.0)
+    snapshot = tick(engine)
+    check("[F-ANALYZER-2] a save that repeats every setting as it was disturbs nothing",
+          engine._cqt is cqt_before and snapshot.key.valid and snapshot.chord.valid)
+    onsets_before = engine._onsets
+    engine.configure(bands=20)
+    snapshot = tick(engine)
+    check("[F-ANALYZER-2] a new band count rebuilds the meter and leaves the detectors alone",
+          snapshot.spectrum.shape == (20,) and engine._cqt is cqt_before
+          and engine._onsets is onsets_before and snapshot.key.valid)
+    engine.configure(tempo_range=(80, 160))
+    tick(engine)
+    check("[F-ANALYZER-2] a new tempo range rebuilds only the tempo tracker",
+          (engine._tempo.min_bpm, engine._tempo.max_bpm) == (80.0, 160.0)
+          and engine._cqt is cqt_before and engine._onsets is onsets_before)
+    engine.configure(reference=432.0)
+    tick(engine)
+    check("a new tuning reference does rebuild everything, and forgets the key",
+          engine._cqt is not cqt_before and engine._tones.reference == 432.0
+          and not engine.keys.estimate.valid)
+    engine.configure(reference=440.0)
+    tick(engine, 2)
 
+    # The cursor part of reset() can only be seen if the ring has moved since the last frame.
+    ring.write(sine(330.0, 5000))
+    check("the ring has moved on without a frame", engine._cursor < ring.total_written)
     engine.reset()
     check("reset() puts the empty snapshot back and forgets the chord and key",
           not engine.latest().active and not engine.chords.current.valid
           and not engine.keys.estimate.valid and engine._cursor == ring.total_written)
+    check("... and the onset envelope starts again", len(engine._onsets.envelope) == 0)
 
     tuned = AnalysisEngine(AnalysisRing(RATE * 4), reference=432.0)
     tuned.ring.sample_rate = float(RATE)
@@ -360,8 +387,10 @@ def test_engine_onsets_and_tempo() -> None:
         for k in range(int(11 * bpm / 60)):
             start = int(round(k * step))
             audio[start:start + 480] += burst[: audio.size - start]
-        for start in range(0, audio.size, 4096):
+        for number, start in enumerate(range(0, audio.size, 4096)):
             ring.write(audio[start:start + 4096])
+            if number % 6 == 0:  # the app's cadence: 0.5 s of audio between tempo readings
+                engine._last_tempo = 0.0
             engine._tick()
         engine._last_tempo = 0.0
         engine._tick()
@@ -371,9 +400,11 @@ def test_engine_onsets_and_tempo() -> None:
     check("11 s of clicks at 112.5 BPM through the ring reads 112.5 BPM",
           abs(got - 112.5) < 1.0, f"{got:.1f}")
     got = clicks_through_engine(126.0)  # 44.64 frames per beat
-    check_known("11 s of clicks at 126 BPM through the ring reads 126 BPM",
-                abs(got - 126.0) < 1.5, "F-TEMPO-2",
-                f"reads {got:.1f}: two thirds of the tempo, a pulse that is not in the audio")
+    check("[F-TEMPO-2] 11 s of clicks at 126 BPM through the ring reads 126 BPM",
+          abs(got - 126.0) < 1.5, f"reads {got:.1f}")
+    got = clicks_through_engine(150.0)  # 37.5 frames per beat
+    check("[F-TEMPO-2] 11 s of clicks at 150 BPM through the ring reads 150 BPM",
+          abs(got - 150.0) < 1.5, f"reads {got:.1f}")
 
 
 def test_engine_scope() -> None:
@@ -399,17 +430,19 @@ def test_engine_scope() -> None:
     builder = engine.scope._kernels.get((rate, 8192))
     engine.configure(chord_sensitivity=0.3)
     tick(engine)
-    check_known("a settings change that does not touch the sample rate keeps the scope kernel",
-                engine.scope._kernels.get((rate, 8192)) is builder, "F-ANALYZER-2",
-                "the kernel (1.2 s to build at 48 kHz, 5.7 s in FINE at 96 kHz) is thrown away")
+    check("[F-ANALYZER-2] a settings change that does not touch the sample rate keeps the scope kernel",
+          engine.scope._kernels.get((rate, 8192)) is builder)
+    engine.configure(reference=435.0)
+    tick(engine)
+    check("... and so does a new tuning reference, which does not change the rate",
+          engine.scope._kernels.get((rate, 8192)) is builder)
     wait_for(lambda: engine.scope.ready(rate, 8192))
     snapshot = tick(engine)
 
     engine.scope_fine = True
     fine = tick(engine)
-    check_known("switching FINE on keeps the previous trace up while the new kernel builds",
-                fine.scope.valid, "F-SCOPE-1",
-                "the snapshot's frame is replaced by an empty 'building' one")
+    check("[F-SCOPE-1] switching FINE on keeps the previous trace up while the new kernel builds",
+          fine.scope.valid and not fine.scope.building)
     wait_for(lambda: engine.scope.ready(rate, 16384))
     fine = tick(engine)
     check("the FINE frame is twice as long and says so",
@@ -441,16 +474,28 @@ def test_engine_scope() -> None:
     busy_ring.sample_rate = 96000.0
     busy_ring.write(sine(440.0, 80000, 96000))
     busy = AnalysisEngine(busy_ring)
+    inside = threading.Event()
+    real_rebuild = busy._rebuild
+
+    def slow_rebuild(rate_now: int) -> None:
+        inside.set()
+        real_rebuild(rate_now)
+
+    busy._rebuild = slow_rebuild
     rebuild = threading.Thread(target=busy._tick, daemon=True)
     rebuild.start()
-    time.sleep(0.05)
+    entered = inside.wait(10.0)
     started = time.perf_counter()
     busy.set_spectrum_range(25.0, 20000.0)
+    busy.configure(chord_sensitivity=0.7)
+    busy.reset()
     waited = time.perf_counter() - started
     rebuild.join(10.0)
-    check_known("a call from the UI thread returns promptly while the analyser rebuilds",
-                waited < 0.1, "F-ANALYZER-1",
-                f"set_spectrum_range() waited {waited * 1000:.0f} ms for the 96 kHz kernel build")
+    check("[F-ANALYZER-1] calls from the UI thread return promptly while the analyser rebuilds",
+          entered and waited < 0.1,
+          f"set_spectrum_range, configure and reset waited {waited * 1000:.0f} ms "
+          "for the 96 kHz kernel build")
+    check("... and the build still lands afterwards", busy._sample_rate == 96000)
 
 
 def main() -> int:
