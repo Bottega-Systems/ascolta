@@ -52,6 +52,14 @@ GAIN_MAX_DB = 12.0
 
 
 def db_to_lin(db: float) -> float:
+    """Linear gain for a level in dB.
+
+    Contract:
+        requires db is a real number below about 6100 (a Python float above that
+                 raises OverflowError; the callers pass _clamp_db's result)
+        ensures  10 ** (db / 20) as a float: positive and strictly increasing in db for
+                 finite db, 1.0 at 0 dB, 0.0 at -inf and nan at nan
+    """
     return float(10.0 ** (db / 20.0))
 
 
@@ -63,7 +71,14 @@ def lin_to_db(lin: float) -> float:
 
 def _clamp_db(db: float) -> float:
     """Clamp a PRE gain in dB to its range. NaN or infinity is unity gain (0 dB), never the
-    loudest setting: max(lo, min(hi, nan)) would return the top of the range."""
+    loudest setting: max(lo, min(hi, nan)) would return the top of the range.
+
+    Contract:
+        requires float(db) succeeds (a number, or text that reads as one)
+        ensures  GAIN_MIN_DB <= result <= GAIN_MAX_DB; result == float(db) when that is
+                 inside the range; the nearer bound when it is outside;
+                 0.0 when it is not finite (NaN, +inf and -inf alike)
+    """
     db = float(db)
     if not np.isfinite(db):
         return 0.0

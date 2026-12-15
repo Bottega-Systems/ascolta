@@ -114,6 +114,7 @@ is `docs/ROADMAP.md`.
 | `docs/RELEASE_NOTES.md` | the draft notes for the next release |
 | `docs/ARCHITECTURE.md` | threads, DSP, the scope; **read in full before touching `core/` or `dsp/`** |
 | `docs/UI_ITERATION_GUIDE.md` | how the custom UI is built: render, look, iterate |
+| `docs/CONTRACTS.md` | the contract style: `Contract:` docstring blocks, and the tests that keep them honest |
 | `docs/REVIEW.md` | the review of v2.0: history, **not a backlog** |
 | `README.md` | what it is, install, use, project layout (**public-facing**) |
 | `plugin/README.md` · `THIRD_PARTY_NOTICES.md` | the VST3 bridge build; every shipped licence |
