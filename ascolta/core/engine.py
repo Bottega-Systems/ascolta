@@ -147,6 +147,7 @@ class CaptureEngine:
         #: (a stuck loopback thread is abandoned after 6 s) and report an error
         #: late, so each stream's callbacks carry the generation they belong to.
         self._generation = 0
+        self._opened_with: tuple = ()  # (block_size, exclusive, catch seconds) of the open stream
 
         #: The gain stage. Set directly by the UI (plain attributes, no locks -- see
         #: ascolta.core.preamp) and read directly here on the capture thread.
@@ -276,6 +277,7 @@ class CaptureEngine:
             if self.is_recording:
                 return False
 
+            keep = max(1.0, min(float(self.catch_seconds), CATCH_MAX_SECONDS))
             same = (
                 self._stream is not None
                 and not self._stream_lost
@@ -283,6 +285,7 @@ class CaptureEngine:
                 and self._session.device.uid == device.uid
                 and self._session.sample_rate == sample_rate
                 and self._session.channels == channels
+                and self._opened_with == (block_size, bool(exclusive), keep)
             )
             if same:
                 return True
@@ -297,7 +300,7 @@ class CaptureEngine:
                 channels=channels,
                 block_size=block_size,
                 exclusive=exclusive,
-                on_block=self._on_block,
+                on_block=lambda block: self._on_stream_block(block, generation),
                 on_error=lambda message: self._on_stream_error(message, generation),
                 on_xrun=self._on_xrun,
             )
@@ -324,10 +327,10 @@ class CaptureEngine:
                 block_size=block_size,
                 latency=stream.latency,
             )
+            self._opened_with = (block_size, bool(exclusive), keep)
             self.analysis_ring.reset()
             self.analysis_ring.sample_rate = float(stream.actual_sample_rate)
             channels_now = max(1, int(stream.actual_channels))
-            keep = max(1.0, min(float(self.catch_seconds), CATCH_MAX_SECONDS))
             frames = int(stream.actual_sample_rate * (keep + CATCH_MARGIN_SECONDS))
             frames = min(frames, CATCH_MAX_SAMPLES // channels_now)
             self._history = HistoryRing(frames, channels_now)
@@ -499,6 +502,12 @@ class CaptureEngine:
 
     # ---------------------------------------------------------- audio thread
 
+    def _on_stream_block(self, block: np.ndarray, generation: int) -> None:
+        """Capture thread: a block from one particular stream. A thread that outlives
+        its stream (an abandoned loopback or bridge poll) must not feed the new one."""
+        if generation == self._generation:
+            self._on_block(block)
+
     def _on_block(self, block: np.ndarray) -> None:
         """Called on the capture thread. No locks, no I/O, no UI."""
         if block.ndim == 1:
@@ -596,12 +605,23 @@ class CaptureEngine:
 
     # --------------------------------------------------------- writer thread
 
+    @staticmethod
+    def _failed_to_open() -> bool:
+        """True when called from a writer thread whose file could not be created.
+        start_recording reports that failure itself, so the callbacks stay quiet."""
+        writer = threading.current_thread()
+        return isinstance(writer, WriterThread) and writer._open_error is not None
+
     def _on_write_error(self, message: str) -> None:
+        if self._failed_to_open():
+            return
         self._emit(EventType.ERROR, message)
         # Take the recording down cleanly rather than filling a broken file.
         self._writing = False
 
     def _on_write_finished(self, result: WriteResult) -> None:
+        if self._failed_to_open():
+            return
         if result.dropped_frames:
             self._emit(
                 EventType.WARNING,

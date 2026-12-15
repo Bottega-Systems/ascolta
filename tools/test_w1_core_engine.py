@@ -201,17 +201,20 @@ def test_monitoring() -> None:
           engine.start_monitoring(MIC, RATE, 2, block_size=256) and len(backend.streams) == 1)
 
     engine.start_monitoring(MIC, RATE, 2, block_size=1024)
-    check_known("a new buffer size reopens the stream",
-                len(backend.streams) == 2 and engine.session.block_size == 1024, "F-ENGINE-1",
-                f"still {engine.session.block_size} frames: the 'same source' test ignores "
-                "block_size, exclusive and the Catch length")
+    check("[F-ENGINE-1] a new buffer size reopens the stream",
+          len(backend.streams) == 2 and engine.session.block_size == 1024,
+          f"{len(backend.streams)} streams, {engine.session.block_size} frames")
     opened = len(backend.streams)
     engine.catch_seconds = 60.0
     engine.start_monitoring(MIC, RATE, 2, block_size=1024)
-    check_known("a new Catch length resizes the history",
-                engine._history.capacity == int(RATE * (60.0 + CATCH_MARGIN_SECONDS)),
-                "F-ENGINE-1", f"history still holds {engine._history.capacity / RATE:.0f} s")
-    del opened
+    check("[F-ENGINE-1] a new Catch length resizes the history",
+          engine._history.capacity == int(RATE * (60.0 + CATCH_MARGIN_SECONDS)),
+          f"history holds {engine._history.capacity / RATE:.0f} s")
+    check("[F-ENGINE-1] a new Catch length reopens the stream", len(backend.streams) == opened + 1)
+    opened = len(backend.streams)
+    engine.start_monitoring(MIC, RATE, 2, block_size=1024, exclusive=True)
+    check("[F-ENGINE-1] switching exclusive mode reopens the stream",
+          len(backend.streams) == opened + 1 and backend.streams[-1].config.exclusive)
 
     backend.log.clear()
     ok = engine.start_monitoring(SPEAKERS, 44100, 2)
@@ -222,8 +225,12 @@ def test_monitoring() -> None:
           engine.preamp.guard_enabled is True and engine.preamp.is_loopback is True)
     check("a new source asks the preamp for a clean guard", engine.preamp.reset_requested)
 
+    streams_before = len(backend.streams)
+    engine.start_monitoring(MIC, RATE, 2)
     ok = engine.start_monitoring(MIC, RATE, 1)
     check("asking for mono opens one channel", ok and engine.session.channels == 1)
+    check("the same device with a different channel count reopens",
+          len(backend.streams) == streams_before + 2)
 
     engine.catch_seconds = 120.0
     engine.start_monitoring(WIDE, RATE, 8)
@@ -420,11 +427,10 @@ def test_recording(tmp: Path) -> None:
     check("a file that cannot be created is refused, with a message, and the engine stays usable",
           not ok and engine.state is EngineState.MONITORING and len(errors) >= 1
           and engine.output_path is None)
-    check_known("... and the failure is reported once",
-                len(errors) == 1, "F-ENGINE-3",
-                f"{len(errors)} ERROR events with the same text, plus "
-                f"{sum(e.type is EventType.RECORDING_FINISHED for e in events)} RECORDING_FINISHED "
-                "for a take that never started")
+    check("[F-ENGINE-3] ... and the failure is reported once, with no finished take",
+          len(errors) == 1 and not any(e.type is EventType.RECORDING_FINISHED for e in events),
+          f"{len(errors)} ERROR events, "
+          f"{sum(e.type is EventType.RECORDING_FINISHED for e in events)} RECORDING_FINISHED")
     check("the next take after a refused one records normally",
           engine.start_recording(RecordingSpec(tmp / "after.wav")) and engine.is_recording)
     engine.close()
@@ -500,14 +506,20 @@ def test_stream_loss(tmp: Path) -> None:
     check("an error from a stream that was already closed is ignored",
           engine.state is EngineState.MONITORING and engine.is_streaming)
 
+    engine.stop_monitoring()
+    events_of(engine)
+    backend.streams[-1].config.on_error("late news after a stop")
+    check("an error from a stream closed by stop_monitoring is ignored",
+          engine.state is EngineState.IDLE
+          and not any(e.type is EventType.DEVICE_LOST for e in events_of(engine)))
+
+    engine.start_monitoring(MIC, RATE, 2)
     engine.start_monitoring(SPEAKERS, 44100, 2)
     before = (engine.analysis_ring.total_written, engine._history.total_written)
     backend.streams[1].config.on_block(np.full((512, 2), 0.9, dtype=np.float32))
     after = (engine.analysis_ring.total_written, engine._history.total_written)
-    check_known("a block from a stream that was already closed is ignored too",
-                before == after and engine.levels.peak_max == 0.0, "F-ENGINE-2",
-                "only on_error carries the stream's generation; a late block from an "
-                "abandoned capture thread lands in the new source's meters, ring and take")
+    check("[F-ENGINE-2] a block from a stream that was already closed is ignored too",
+          before == after and engine.levels.peak_max == 0.0)
 
     path = tmp / "unplugged.wav"
     engine.start_recording(RecordingSpec(path, AudioFormat.WAV, 32))
