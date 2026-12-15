@@ -270,6 +270,66 @@ def test_tuning(cqt: ConstantQ) -> None:
           abs(got - 15.0) < 5.0, f"{got:+.1f} cents")
 
 
+def _geometric_sum(alpha: np.ndarray, length: int) -> np.ndarray:
+    """sum over n = 0..length-1 of exp(i * alpha * n)."""
+    denominator = np.sin(alpha / 2.0)
+    small = np.abs(denominator) < 1e-12
+    value = (np.exp(1j * alpha * (length - 1) / 2.0) * np.sin(alpha * length / 2.0)
+             / np.where(small, 1.0, denominator))
+    return np.where(small, length + 0j, value)
+
+
+def closed_form_kernels(cqt: ConstantQ) -> tuple[np.ndarray, np.ndarray]:
+    """The same kernels ConstantQ builds, without a full-size FFT per bin.
+
+    An atom is a Hann window times a complex exponential, and a Hann window is three
+    complex exponentials, so its spectrum is three geometric sums. Only the bins near
+    the atom's frequency are evaluated.
+    """
+    n_fft, rate = cqt.n_fft, cqt.sample_rate
+    half = n_fft // 2 + 1
+    starts = np.zeros(cqt.n_bins, dtype=np.int64)
+    slices = []
+    for index, freq in enumerate(cqt.frequencies):
+        length = max(16, min(int(np.ceil(cqt.q * rate / freq)), n_fft))
+        offset = n_fft - length if cqt.align == "right" else (n_fft - length) // 2
+        centre = int(freq * n_fft / rate)
+        reach = int(np.ceil(12 * n_fft / length)) + 4
+        k = np.arange(max(0, centre - reach), min(half, centre + reach + 1))
+        theta = 2 * np.pi * (freq / rate - k / n_fft)
+        phi = 2 * np.pi / (length + 1)
+        window_sum = (0.5 * _geometric_sum(theta, length)
+                      - 0.25 * np.exp(1j * phi) * _geometric_sum(theta + phi, length)
+                      - 0.25 * np.exp(-1j * phi) * _geometric_sum(theta - phi, length))
+        spectrum = np.exp(-2j * np.pi * k * offset / n_fft) * window_sum / length
+        magnitude = np.abs(spectrum)
+        significant = np.nonzero(magnitude > magnitude.max() * cqt.threshold)[0]
+        lo, hi = int(significant[0]), int(significant[-1]) + 1
+        starts[index] = k[lo]
+        slices.append(np.conj(spectrum[lo:hi]))
+    kernels = np.zeros((cqt.n_bins, max(s.size for s in slices)), dtype=np.complex64)
+    for index, kernel in enumerate(slices):
+        kernels[index, : kernel.size] = kernel
+    return starts, kernels
+
+
+def test_closed_form() -> None:
+    print("kernels against their closed form")
+    worst = 0.0
+    same_layout = True
+    for align, bins, n_fft in (("right", 96, 16384), ("centre", 24, 8192), ("right", 24, 32768)):
+        cqt = ConstantQ(RATE, bins_per_octave=bins, n_fft=n_fft, align=align)
+        starts, kernels = closed_form_kernels(cqt)
+        if kernels.shape != cqt._kernels.shape or not np.array_equal(starts, cqt._starts):
+            same_layout = False
+            continue
+        worst = max(worst, float(np.abs(kernels - cqt._kernels).max()))
+    check("every stored kernel starts on the bin, and has the width, the closed form gives",
+          same_layout)
+    check("... and the same values, to float32 precision",
+          same_layout and worst < 1e-6, f"largest difference {worst:.1e}")
+
+
 def main() -> int:
     cqt = ConstantQ(RATE)
     test_layout(cqt)
@@ -279,6 +339,7 @@ def main() -> int:
     test_chroma_matrix(cqt)
     test_peaks()
     test_tuning(cqt)
+    test_closed_form()
     return finish()
 
 
