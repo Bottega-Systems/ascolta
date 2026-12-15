@@ -261,9 +261,19 @@ def test_record(tmp: Path) -> None:
     mismatch = tmp / "named.wav"
     code, text = record(tmp, "-d", "portaudio:4", "-o", str(mismatch), "-f", "flac", "-t", "0.2")
     written = sorted(p.name for p in tmp.glob("named.*"))
-    check_known("-f flac with a .wav name does not save FLAC data under a .wav name",
-                all(sf.info(str(tmp / name)).format.lower() == Path(name).suffix[1:] for name in written),
-                "F-CLI-1", f"{written[0]} holds {sf.info(str(tmp / written[0])).format}")
+    check("[F-CLI-1] -f flac with a .wav name does not save FLAC data under a .wav name",
+          all(sf.info(str(tmp / name)).format.lower() == Path(name).suffix[1:] for name in written)
+          and written == ["named.flac"], f"{written}")
+    code, text = record(tmp, "-d", "portaudio:4", "-o", str(tmp / "odd.mp3"), "-t", "0.2")
+    written = sorted(p.name for p in tmp.glob("odd.*"))
+    check("[FX-2] an extension that is not a format (.mp3) is not left on WAV data",
+          written == ["odd.mp3.wav"] and sf.info(str(tmp / written[0])).format == "WAV", f"{written}")
+    code, text = record(tmp, "-d", "portaudio:4", "-o", str(tmp / "deep.flac"), "--depth", "32",
+                        "-t", "0.2")
+    check("[F-CLI-1] FLAC at --depth 32 says 24-bit, which is what it writes",
+          "FLAC 24-bit" in text and "32-bit" not in text, text.splitlines()[1] if text else "")
+    code, text = record(tmp, "-d", "portaudio:4", "-o", str(tmp / "v.ogg"), "-t", "0.2")
+    check("[F-CLI-1] OGG prints no bit depth", "-bit" not in text, text)
 
     out = io.StringIO()
     engine = CaptureEngine(fake_registry())
@@ -342,10 +352,12 @@ def test_selftest(tmp: Path) -> None:
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ascolta-w1-") as folder:
         tmp = Path(folder)
-        test_parser()
-        test_listing()
-        test_record(tmp)
-        test_selftest(tmp)
+        for section, args in ((test_parser, ()), (test_listing, ()),
+                              (test_record, (tmp,)), (test_selftest, (tmp,))):
+            try:
+                section(*args)
+            except Exception as exc:  # one broken section must not hide the others
+                check(f"{section.__name__} ran to the end", False, f"{type(exc).__name__}: {exc}")
     return finish()
 
 
