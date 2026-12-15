@@ -216,6 +216,27 @@ def test_write(tmp: Path) -> None:
     check("the parts join back into the take with no gap and no repeat",
           np.array_equal(joined, whole) and result.frames == whole.shape[0])
 
+    # A part that cannot be opened must not leave an empty file behind.
+    broken = Take(tmp / "broken.wav", depth=16)
+
+    def tweak(writer: WriterThread) -> None:
+        writer._part_limit = 5000
+        real_open = writer._open
+
+        def open_or_fail(path: Path):
+            if "(part 2)" in path.name:
+                path.write_bytes(b"")  # created, then the open fails
+                raise OSError("disk went away")
+            return real_open(path)
+
+        writer._open = open_or_fail
+
+    result = broken.run(blocks, tweak=tweak)
+    check("a part that fails to open is reported and its empty file is removed",
+          not (tmp / "broken (part 2).wav").exists() and (tmp / "broken.wav").exists()
+          and len(broken.errors) >= 1 and not result.ok,
+          f"errors {broken.errors}, files {sorted(p.name for p in tmp.glob('broken*'))}")
+
 
 def test_preroll(tmp: Path) -> None:
     print("pre-roll")

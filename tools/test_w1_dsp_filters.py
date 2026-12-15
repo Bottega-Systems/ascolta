@@ -120,6 +120,9 @@ def test_medians() -> None:
     edge = np.array([7, 0, 0, 0, 0, 0, 0, 3], dtype=np.float32)
     check("edges are extended, so a peak on the first sample is kept",
           np.array_equal(maximum_filter_1d(edge, 3), [7, 7, 0, 0, 0, 0, 3, 3]))
+    negative = np.array([-7, -9, -9, -9, -3], dtype=np.float32)
+    check("edges are extended, not zero-padded: negative values keep their sign",
+          np.array_equal(maximum_filter_1d(negative, 3), [-7, -7, -9, -3, -3]))
 
 
 def test_denoise() -> None:

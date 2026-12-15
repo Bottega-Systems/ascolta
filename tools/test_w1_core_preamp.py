@@ -132,6 +132,10 @@ def test_guard() -> None:
     expected_gain = CEILING / float(np.abs(loud).max()) * GUARD_MARGIN
     check("the guard's gain is ceiling / peak, less the 1 dB margin",
           abs(db_to_lin(guard.effective_db) - expected_gain) < 1e-6)
+    check("the margin is exactly 1 dB, written out and not read back from the module",
+          abs(20.0 * np.log10(GUARD_MARGIN) + 1.0) < 1e-9
+          and abs(GUARD_MARGIN - 10 ** (-1 / 20)) < 1e-12
+          and abs(db_to_lin(guard.effective_db) - CEILING / float(np.abs(loud).max()) * 10 ** (-1 / 20)) < 1e-6)
     check("guarded is set and guard_db is the reduction in dB",
           guard.guarded and abs(guard.guard_db - lin_to_db(expected_gain)) < 1e-6)
     check("the caller's block is never clipped in place",
@@ -214,6 +218,11 @@ def test_input_clipped() -> None:
     hardware.process(tone(1.0))
     check("a full-scale block on a hardware input sets input_clipped",
           hardware.input_clipped)
+    edge = Preamp(is_loopback=False)
+    edge.process(np.full((64, 2), np.float32(0.999), dtype=np.float32))
+    check("a block peaking at exactly 0.999 counts as clipped", edge.input_clipped)
+    edge.process(np.full((64, 2), np.float32(0.9989), dtype=np.float32))
+    check("a block peaking at 0.9989 does not", not edge.input_clipped)
     hardware.process(tone(0.5))
     check("input_clipped clears on the next clean block", not hardware.input_clipped)
     loopback = Preamp(is_loopback=True)
