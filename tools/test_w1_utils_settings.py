@@ -17,7 +17,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-SCRATCH = Path(tempfile.mkdtemp(prefix="ascolta_w1_settings_"))
+# resolved: the program resolves paths, and a temp dir can be an alias (8.3 name, junction)
+SCRATCH = Path(tempfile.mkdtemp(prefix="ascolta_w1_settings_")).resolve()
 
 
 def _remove_scratch() -> None:

@@ -356,7 +356,8 @@ def test_selftest(tmp: Path) -> None:
 
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ascolta-w1-") as folder:
-        tmp = Path(folder)
+        # The program prints resolved paths; a runner's temp dir can be an alias (8.3 name, junction).
+        tmp = Path(folder).resolve()
         for section, args in ((test_parser, ()), (test_listing, ()),
                               (test_record, (tmp,)), (test_selftest, (tmp,))):
             try:
