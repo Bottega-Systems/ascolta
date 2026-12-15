@@ -34,7 +34,7 @@ from ascolta import paths  # noqa: E402
 paths._data_dir = SCRATCH / "data"
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, QTimer  # noqa: E402
-from PySide6.QtGui import QShortcut  # noqa: E402
+from PySide6.QtGui import QGuiApplication, QShortcut  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QPushButton  # noqa: E402
 
 from ascolta.core import devices as devices_module  # noqa: E402
@@ -118,6 +118,11 @@ class InstantMenu(QMenu):
 
     def exec(self, *args, **kwargs):  # noqa: A003
         return None
+
+
+def offscreen() -> bool:
+    """The size checks depend on the machine's fonts and a real screen."""
+    return QGuiApplication.platformName() == "offscreen"
 
 
 def pump(app, n: int = 6) -> None:
@@ -278,6 +283,14 @@ def test_hours_left(window) -> None:
     line = window._health_line(2, 5, 0, "10.0 GB", 48000 * 6 * 3600)
     check("the health line names the trouble and the time",
           line.startswith("● 5 frames dropped, 2 glitches") and "0 h 15 m" in line, line)
+    window.channels_combo.setCurrentIndex(0)
+    window._save_format_settings()
+    mono = window.settings.audio.channels
+    window.channels_combo.setCurrentIndex(1)
+    window._save_format_settings()
+    check("format settings: the channel choice is saved as 1 for mono and 2 for stereo",
+          (mono, window.settings.audio.channels) == (1, 2),
+          f"{mono}, {window.settings.audio.channels}")
     window.rate_combo.setCurrentIndex(window.rate_combo.findData(48000))
 
 
@@ -354,8 +367,8 @@ def test_library_panel(window, app) -> None:
         grown = objects(window) - before
     finally:
         mw.QMenu = saved_menu
-    check_known("25 right-clicks on a take leave no menu behind", left == 0, "O-12",
-                f"{left} menus and {grown} objects still parented to the window")
+    check("[O-12] 25 right-clicks on a take leave no menu behind", left == 0,
+          f"{left} menus and {grown} objects still parented to the window")
     window._library_menu(QPoint(-50, -50))
     check("a right-click on empty space opens nothing",
           len(window.findChildren(QMenu)) - before_menus == left)
@@ -392,7 +405,7 @@ def test_events(window) -> None:
     check("a finished take is indexed with its length, key and tempo",
           window.library.count == before + 1 and added and added[0].duration == 2.0
           and added[0].key == "G" and added[0].bpm == 101.0
-          and window.settings.settings.recent_files[0] == str(one),
+          and window.settings.settings.recent_files[:1] == [str(one)],
           str(added[0] if added else None))
     check("and the status line names it", "Saved song.wav" in window.status_bar.text())
     parts = [(folder / "long.wav", 48000), (folder / "long_part2.wav", 24000)]
@@ -418,9 +431,9 @@ def test_path_preview(window, app) -> None:
     check("the preview shows the next name",
           "night radio" in window.path_preview.text() and window.path_preview.text()
           .endswith(".wav"), window.path_preview.text())
-    dated = out / time.strftime("%Y-%m-%d")
-    check_known("looking at the next name creates no folder on disk",
-                not dated.exists(), "O-14", f"{dated.name} was created by the preview")
+    check("[O-14] looking at the next name creates no folder on disk",
+          not out.exists() or list(out.iterdir()) == [],
+          f"{[p.name for p in out.iterdir()] if out.exists() else []} made by the preview")
     window.settings.library.filename_template = "{oops"
     window._update_path_preview()
     check("a broken template still previews the default name",
@@ -448,8 +461,8 @@ def test_path_preview(window, app) -> None:
         logger.removeHandler(grab)
         window.settings.library.output_directory = str(out)
     unusable = [c for c in complaints if "unusable" in c]
-    check_known("an unusable output folder is reported once, not on every tick",
-                len(unusable) <= 1, "O-19", f"{len(unusable)} errors in two seconds")
+    check("[O-19] an unusable output folder is reported once, not on every tick",
+          len(unusable) == 1, f"{len(unusable)} errors in two seconds")
 
 
 def test_shortcuts(window) -> None:
@@ -473,9 +486,12 @@ def test_tour(window, app) -> None:
     window.settings.hotkeys.record = ""
     texts = " ".join(text for _title, text, _targets in _stops(window))
     window.settings.hotkeys.catch, window.settings.hotkeys.record = "F8", "F9"
-    check_known("with Catch and Record unbound the tour quotes no empty key",
-                "Key: ." not in texts and ".  records" not in texts and " records," not in texts,
-                "O-15", "says 'Key: .' and ' records,'")
+    check("[O-15] with Catch and Record unbound the tour quotes no empty key",
+          "Key: ." not in texts and ".  records" not in texts and " records," not in texts
+          and "F10 pauses, F11 stops." in texts, texts[-160:])
+    bound = " ".join(text for _title, text, _targets in _stops(window))
+    check("... and with them bound it names them",
+          "Key: F8." in bound and "F9 records, F10 pauses, F11 stops." in bound)
     for round_ in range(3):
         window._start_tour()
         pump(app, 3)
@@ -546,6 +562,10 @@ def test_settings_rounds(window, app) -> int:
             pump(app, 3)
             if not step["cancel"]:
                 seen_display.add(window.settings.ui.display)
+            alive = len(window.findChildren(SettingsDialog))
+            if alive:  # name the round that leaked, before the heap is damaged
+                errors.append(f"{alive} closed Settings dialog(s) still alive after {step}")
+                break
 
     SettingsDialog.exec = drive
     try:
@@ -600,10 +620,14 @@ def test_officina_fits(app) -> None:
         heights[view] = window.minimumSize().height()
     frame = window.frameGeometry().width() - window.width()
     title = window.frameGeometry().height() - window.height()
-    check("Officina's minimum, frame included, fits a 1280 px wide screen (bars and scope)",
-          max(widths.values()) + frame <= 1280, f"{widths} + {frame} px frame")
-    check("and its height, title bar included, fits a 1366x768 laptop above the taskbar",
-          max(heights.values()) + title <= 768 - 40, f"{heights} + {title} px title")
+    if offscreen():
+        print("  SKIP  Officina's minimum size on a laptop screen: needs a real platform "
+              "(fonts and a screen); run with QT_QPA_PLATFORM=windows")
+    else:
+        check("Officina's minimum, frame included, fits a 1280 px wide screen (bars and scope)",
+              max(widths.values()) + frame <= 1280, f"{widths} + {frame} px frame")
+        check("and its height, title bar included, fits a 1366x768 laptop above the taskbar",
+              max(heights.values()) + title <= 768 - 40, f"{heights} + {title} px title")
     shut(window, app)
 
 
@@ -622,25 +646,73 @@ def test_geometry_and_close(app) -> None:
     window.show()
     pump(app, 10)
     room = QApplication.primaryScreen().availableGeometry()
-    check("a saved size bigger than the screen opens no bigger than it",
-          window.width() <= room.width() and window.height() <= room.height(),
-          f"{window.width()}x{window.height()} on {room.width()}x{room.height()}")
-    check("an off-screen position is not restored", window.x() < 100000)
+    if offscreen():
+        print("  SKIP  a saved size bigger than the screen opens no bigger than it: the window's "
+              "own minimum width can win on a small screen with other fonts; needs a real platform")
+    else:
+        check("a saved size bigger than the screen opens no bigger than it",
+              window.width() <= room.width() and window.height() <= room.height(),
+              f"{window.width()}x{window.height()} on {room.width()}x{room.height()}")
+    check("an off-screen position is not restored: the window is on some screen",
+          any(window.frameGeometry().intersects(screen.availableGeometry())
+              for screen in QGuiApplication.screens()),
+          str(window.frameGeometry()))
     window.resize(1200, 760)
+    window.move(room.x() + 30, room.y() + 40)
     pump(app, 4)
-    window.showMaximized()
-    pump(app, 6)
     window.close()
     pump(app, 4)
     saved = SettingsManager(path=settings_path)
     check("closing saves the window's size and position",
-          (saved.ui.window_width, saved.ui.window_height) == (window.width(), window.height())
-          and saved.ui.window_x == window.x(), f"{saved.ui.window_width}x{saved.ui.window_height}")
+          (saved.ui.window_width, saved.ui.window_height, saved.ui.window_x, saved.ui.window_y)
+          == (window.width(), window.height(), window.x(), window.y())
+          and saved.ui.maximised is False,
+          f"{saved.ui.window_width}x{saved.ui.window_height} at "
+          f"{saved.ui.window_x},{saved.ui.window_y}")
     check("closing stops the analysis thread", not window.analysis.is_alive())
-    check_known("a window closed maximised is remembered as maximised",
-                saved.ui.maximised is True, "O-20",
-                "ui.maximised is never written or read; the maximised size is saved instead")
     window.deleteLater()
+    pump(app, 3)
+
+    # The same, closed while maximised: what comes back is a maximised window that
+    # remembers the size and place it had before.
+    second_path = SCRATCH / "geometry2.json"
+    again = SettingsManager(path=second_path)
+    again.audio.monitor_on_launch = False
+    again.library.output_directory = str(SCRATCH / "geo takes")
+    again.ui.window_width, again.ui.window_height = 1200, 760
+    again.ui.window_x, again.ui.window_y = room.x() + 30, room.y() + 40
+    maxed = mw.MainWindow(again)
+    maxed.library.path = SCRATCH / "geo-library2.json"
+    maxed.library._entries = {}
+    maxed.show()
+    pump(app, 6)
+    before = (maxed.width(), maxed.height(), maxed.x(), maxed.y())  # the minimum may win
+    maxed.showMaximized()
+    pump(app, 8)
+    if not maxed.isMaximized():
+        print("  SKIP  a window closed maximised is remembered as maximised: this platform "
+              "does not maximise a window")
+        maxed.close()
+    else:
+        maxed.close()
+        pump(app, 4)
+        back = SettingsManager(path=second_path)
+        check("[O-20] a window closed maximised is remembered as maximised",
+              back.ui.maximised is True, f"maximised={back.ui.maximised}")
+        check("[OX-08] ... with the size and place it had before, not the screen-sized frame",
+              (back.ui.window_width, back.ui.window_height) == before[:2]
+              and abs(back.ui.window_x - before[2]) <= 12 and abs(back.ui.window_y - before[3]) <= 40,
+              f"{back.ui.window_width}x{back.ui.window_height} at "
+              f"{back.ui.window_x},{back.ui.window_y}, before {before}")
+        reopened = mw.MainWindow(back)
+        reopened.library.path = SCRATCH / "geo-library2.json"
+        reopened.library._entries = {}
+        reopened.show()
+        pump(app, 8)
+        check("[O-20] ... and the next launch opens maximised", reopened.isMaximized())
+        reopened.close()
+        reopened.deleteLater()
+    maxed.deleteLater()
     pump(app, 3)
 
 

@@ -445,7 +445,9 @@ class SettingsManager:
         try:
             directory.mkdir(parents=True, exist_ok=True)
         except OSError:
-            log.error("Output directory %s unusable; falling back", directory)
+            if getattr(self, "_unusable_logged", None) != directory:
+                self._unusable_logged = directory  # once: this runs on every 140 ms tick
+                log.error("Output directory %s unusable; falling back", directory)
             directory = paths.default_recordings_dir()
             directory.mkdir(parents=True, exist_ok=True)
         return directory

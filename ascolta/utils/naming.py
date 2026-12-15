@@ -83,11 +83,14 @@ def render_template(
     return sanitize(rendered)
 
 
-def unique_path(directory: Path, stem: str, extension: str) -> Path:
-    """First free path of the form <stem><ext>, <stem>_2<ext>, ..."""
+def unique_path(directory: Path, stem: str, extension: str, create: bool = True) -> Path:
+    """First free path of the form <stem><ext>, <stem>_2<ext>, ...
+
+    `create` makes the folder; pass False to only look at the name that would be used."""
     if not extension.startswith("."):
         extension = f".{extension}"
-    directory.mkdir(parents=True, exist_ok=True)
+    if create:
+        directory.mkdir(parents=True, exist_ok=True)
     candidate = directory / f"{stem}{extension}"
     counter = 2
     while candidate.exists():
