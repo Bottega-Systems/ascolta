@@ -200,10 +200,16 @@ def test_spectrum() -> None:
     reading = float(analyzer.db[band]) - tilt
     check("a full-scale sine reads within 2 dB of 0 dBFS (display tilt taken out)",
           abs(reading) < 2.0, f"{reading:+.2f} dB")
-    check_known("a full-scale sine reads 0 dBFS, as the code comment says",
-                abs(reading) < 0.5, "F-SPEC-1",
-                f"reads {reading:+.2f} dB: the Hann main lobe's power is summed over "
-                "its bins without dividing by its noise bandwidth (1.5 bins, 1.76 dB)")
+    check("[F-SPEC-1] a full-scale sine reads 0 dBFS, as the code comment says",
+          abs(reading) < 0.5, f"reads {reading:+.2f} dB")
+    worst = 0.0
+    for sr in (44100, 96000, 192000):
+        for freq in (997.0, 3000.0):
+            other = SpectrumAnalyzer(sr, tilt_db_per_octave=0.0)
+            other.analyse(sine(freq, 4096, sr), dt=1.0)
+            worst = max(worst, abs(float(other.db.max())))
+    check("[F-SPEC-1] ... at 44.1, 96 and 192 kHz and off the bin centres too",
+          worst < 0.5, f"worst {worst:.2f} dB")
     check("the normalised values stay within 0..1 and are returned by analyse()",
           values is analyzer.values and 0.0 <= float(values.min()) and float(values.max()) <= 1.0)
     check("the attack is immediate: the lit band is at full height after one frame",

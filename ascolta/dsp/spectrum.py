@@ -31,8 +31,13 @@ class SpectrumAnalyzer:
         self.ceiling_db = float(ceiling_db)
 
         self.window = np.hanning(self.n_fft).astype(np.float32)
-        # Coherent gain of the window, so a full-scale sine reads 0 dBFS.
+        # Coherent gain of the window, so a full-scale sine reads 0 dBFS at its peak bin.
         self._scale = 2.0 / float(self.window.sum())
+        # A band is a *sum* of power over bins, and a window spreads a sine over several:
+        # for Hann their total is 1.5 times the peak bin. Dividing by that equivalent
+        # noise bandwidth makes a band read the power in it, so the sine still reads 0.
+        weights = self.window.astype(np.float64)
+        self._enbw = float(self.n_fft * np.sum(weights**2) / np.sum(weights) ** 2)
         self.bin_frequencies = np.fft.rfftfreq(self.n_fft, 1.0 / self.sample_rate)
 
         nyquist = self.sample_rate / 2.0
@@ -86,7 +91,7 @@ class SpectrumAnalyzer:
             return self.values
 
         spectrum = np.abs(np.fft.rfft(samples * self.window)) * self._scale
-        power = np.square(spectrum)
+        power = np.square(spectrum) / self._enbw
 
         raw = np.empty(self.bands, dtype=np.float32)
         for index, (lo, hi) in enumerate(self._band_slices):
