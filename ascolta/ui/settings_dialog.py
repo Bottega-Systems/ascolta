@@ -204,6 +204,17 @@ class Section(QWidget):
         layout.addLayout(self.body)
 
 
+
+def _select_or_add(combo: QComboBox, value: int, label: str) -> None:
+    """Select `value`, adding it to the list when the file holds one the list lacks.
+    Otherwise Save would quietly replace it with the first item."""
+    index = combo.findData(value)
+    if index < 0:
+        combo.addItem(label.format(value), value)
+        index = combo.count() - 1
+    combo.setCurrentIndex(index)
+
+
 class SettingsDialog(QDialog):
     lookPreview = Signal(str)
 
@@ -536,7 +547,7 @@ class SettingsDialog(QDialog):
         self.fft_size = QComboBox()
         for size in (2048, 4096, 8192):
             self.fft_size.addItem(f"{size} samples", size)
-        self.fft_size.setCurrentIndex(max(0, self.fft_size.findData(analysis.fft_size)))
+        _select_or_add(self.fft_size, analysis.fft_size, "{} samples")
         self.spectrum_low = QSpinBox()
         self.spectrum_low.setRange(10, 8000)
         self.spectrum_low.setSuffix(" Hz")
@@ -576,7 +587,7 @@ class SettingsDialog(QDialog):
         self.block_size = QComboBox()
         for size in (256, 512, 1024, 2048, 4096):
             self.block_size.addItem(f"{size} frames", size)
-        self.block_size.setCurrentIndex(max(0, self.block_size.findData(audio.block_size)))
+        _select_or_add(self.block_size, audio.block_size, "{} frames")
         row.addWidget(self.block_size)
         row.addStretch(1)
         driver.body.addLayout(row)

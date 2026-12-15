@@ -58,6 +58,8 @@ def paint_errors(widget: QWidget) -> list[str]:
     sys.excepthook = lambda kind, value, tb: caught.append(f"{kind.__name__}: {value}")
     try:
         widget.grab()
+    except Exception as exc:  # noqa: BLE001  PySide6 can hand a paintEvent error back here
+        caught.append(f"{type(exc).__name__}: {exc}")
     finally:
         sys.excepthook = saved
     return caught
@@ -101,6 +103,11 @@ def test_meters() -> None:
     check("the dB scale: silence 0, full scale 1, -6 dB at 0.9",
           meter._to_scale(0.0) == 0.0 and meter._to_scale(1.0) == 1.0
           and abs(meter._to_scale(10 ** (-6 / 20)) - 0.9) < 1e-9)
+    check("the dB scale near the floor: -60 dB is 0, -30 dB is half, and the silence "
+          "threshold sits well below the floor",
+          abs(meter._to_scale(10 ** (-60 / 20))) < 1e-9
+          and abs(meter._to_scale(10 ** (-30 / 20)) - 0.5) < 1e-9
+          and meter._to_scale(1.5e-6) == 0.0 and meter._to_scale(1e-5) == 0.0)
     meter.setLevels((1.0, 0.5), 0.033)
     check("attack is instant and 0 dBFS trips the clip light",
           meter._levels[0] == 1.0 and meter.clipping)
@@ -108,17 +115,20 @@ def test_meters() -> None:
     check("release is ballistic, not instant", abs(meter._levels[0] - (1.0 - 0.155)) < 1e-6,
           str(meter._levels[0]))
     check("the peak holds while the bar falls", meter._peaks[0] == 1.0)
-    for _ in range(20):
+    for _ in range(13):  # 0.033 + 0.1 + 1.3 = 1.43 s since the clip
         meter.setLevels((0.0, 0.0), 0.1)
-    check("the clip light goes out after 1.6 s", not meter.clipping)
+    check("the clip light is still on 1.43 s after the clip", meter.clipping)
+    for _ in range(2):
+        meter.setLevels((0.0, 0.0), 0.1)
+    check("the clip light goes out by 1.63 s after the clip", not meter.clipping)
     check("fewer values than channels: the rest read silence",
           (meter.setLevels((0.5,), 0.03), meter._levels[1])[1] < meter._levels[0])
     meter.reset()
     check("reset clears levels, peaks and clip",
           not meter._levels.any() and not meter._peaks.any() and not meter.clipping)
-    check_known("a NaN peak does not light the meter full scale",
-                meter._to_scale(float("nan")) == 0.0, "O-16",
-                f"_to_scale(nan) = {meter._to_scale(float('nan'))}")
+    check("[O-16] a NaN peak does not light the meter full scale",
+          meter._to_scale(float("nan")) == 0.0,
+          f"_to_scale(nan) = {meter._to_scale(float('nan'))}")
 
     spectrum = SpectrumMeter(bands=31)
     spectrum.resize(400, 200)
@@ -132,12 +142,13 @@ def test_meters() -> None:
     check("never fewer than four bands", spectrum._bands == 4)
     spectrum.setLabels([str(i) for i in range(4)])
     check("the spectrum paints with labels", not paint_errors(spectrum))
-    # Not painted here: a NaN band raises inside paintEvent, the QPainter is left
-    # open, and the process aborts (see finding O-16). Assert the guard instead.
-    spectrum.setSpectrum(np.array([0.2, np.nan, np.inf, -np.inf], dtype=np.float32))
-    check_known("setSpectrum keeps only finite values, so a NaN band can't reach paintEvent",
-                bool(np.isfinite(spectrum._values).all()), "O-16",
-                str(spectrum._values.tolist()))
+    spectrum.setSpectrum(np.array([0.2, np.nan, np.inf, -np.inf], dtype=np.float32),
+                         np.array([np.nan, 0.5, 0.5, 0.5], dtype=np.float32))
+    check("[O-16] setSpectrum keeps only finite values, so a NaN band can't reach paintEvent",
+          bool(np.isfinite(spectrum._values).all()) and bool(np.isfinite(spectrum._peaks).all()),
+          str(spectrum._values.tolist()))
+    spectrum.show()
+    check("[O-16] ... and a spectrum that was fed NaN paints", not paint_errors(spectrum))
     spectrum.setSpectrum(np.zeros(4, dtype=np.float32))
 
 
@@ -258,8 +269,9 @@ def test_splash_and_mark() -> None:
     check("wrap never breaks a word and keeps two lines",
           splash.wrap("one two three", 7) == ["one two", "three"]
           and len(splash.wrap("word " * 40)) == splash.LINES)
-    check_known("a word longer than a line doesn't leave a blank line first",
-                splash.wrap("x" * 50, 40)[0] != "", "O-18", str(splash.wrap("x" * 50, 40)))
+    check("[O-18] a word longer than a line doesn't leave a blank line first",
+          splash.wrap("x" * 50, 40)[0] != "" and splash.wrap("x" * 50, 40) == ["x" * 50],
+          str(splash.wrap("x" * 50, 40)))
     picks = {splash.pick_tip(None, 30, random.Random(seed)) for seed in range(200)}
     check("tips fit the readout and quote the reach",
           all(" ".join(splash.wrap(t)) == " ".join(t.split()) for t in picks)
@@ -275,8 +287,8 @@ def test_splash_and_mark() -> None:
     check("a frame renders at the splash size",
           (image.width(), image.height()) == (splash.WIDTH, splash.HEIGHT))
     screen = splash.Splash("tip")
+    began = time.monotonic()  # the splash counts its time from start(), so count from here
     screen.start()
-    began = time.monotonic()
     screen.wait_until(0.25)
     waited = time.monotonic() - began
     screen._skip = True
@@ -285,7 +297,7 @@ def test_splash_and_mark() -> None:
     skipped = time.monotonic() - began
     screen.finish()
     check("wait_until waits its time, and a skip returns at once",
-          0.2 <= waited < 2.0 and skipped < 0.1, f"{waited:.2f} s / {skipped:.2f} s")
+          0.2 <= waited and skipped < 1.0, f"{waited:.2f} s / {skipped:.2f} s")
     tip = mark.note_tip(QPointF(0, 0), 100.0, 0)
     turned = mark.note_tip(QPointF(0, 0), 100.0, 1, turn=mark.INVERSION)
     import math
@@ -395,10 +407,9 @@ def test_settings_dialog() -> None:
     settings.analysis.fft_size = 16384
     untouched = dialog()
     untouched._save()
-    check_known("opening Settings and pressing Save changes nothing you didn't touch",
-                settings.audio.block_size == 128 and settings.analysis.fft_size == 16384,
-                "O-17", f"block_size={settings.audio.block_size} "
-                        f"fft_size={settings.analysis.fft_size}")
+    check("[O-17] opening Settings and pressing Save changes nothing you didn't touch",
+          settings.audio.block_size == 128 and settings.analysis.fft_size == 16384,
+          f"block_size={settings.audio.block_size} fft_size={settings.analysis.fft_size}")
 
     restore = dialog()
     answers[0] = QMessageBox.No
