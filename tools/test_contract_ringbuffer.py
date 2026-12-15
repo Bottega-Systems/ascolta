@@ -5,7 +5,8 @@ in order. After every write the convention must hold (what sits in the buffer is
 stream says), and every read must give what its `ensures` says. NaN is compared as NaN.
 Block sizes straddle the capacity on purpose: 0, 1, a few, exactly the capacity, more.
 
-Single-threaded: tears, timing and the audio thread are not reached by a contract.
+Single-threaded: a torn read, timing and the audio thread are concurrency, which a
+contract does not reach; tools/test_w1_core_ringbuffer.py checks tears with threads.
 Seeded, so a failure replays exactly. No sound card needed.
 Usage: python tools/test_contract_ringbuffer.py
 """
@@ -22,7 +23,6 @@ import numpy as np
 from ascolta.core.ringbuffer import AnalysisRing, BlockQueue, HistoryRing
 
 failures: list[str] = []
-known: list[str] = []
 SEEDS = range(6)
 CASES = 150
 
@@ -31,15 +31,6 @@ def check(name: str, ok: bool, detail: str = "") -> None:
     print(f"  {'PASS' if ok else 'FAIL'}  {name}{('  -- ' + detail) if detail else ''}")
     if not ok:
         failures.append(name)
-
-
-def check_known(name: str, ok: bool, finding: str, detail: str = "") -> None:
-    """Asserts the behaviour a contract's `requires` rules out. Never counts toward the
-    exit code: it says KNOWN-FAIL while the code behaves as the contract warns."""
-    print(f"  {'KNOWN-PASS' if ok else 'KNOWN-FAIL'}  [{finding}] {name}"
-          f"{('  -- ' + detail) if detail else ''}")
-    if not ok:
-        known.append(f"{finding}: {name}")
 
 
 def same(a, b) -> bool:
@@ -141,12 +132,6 @@ def test_analysis_ring() -> None:
     ring.write(np.array([1.0, 2.0, 3.0], dtype=np.float32))
     check("capacity 1 keeps the newest sample", ring.latest(1)[0] == 3.0)
 
-    ring = AnalysisRing(10)
-    ring.write(np.arange(1, 6, dtype=np.float32))
-    got = ring.read_range(-3, 4)
-    check_known("read_range with a negative start on a ring that has not filled is None",
-                got is None, "negative-start",
-                "it returns the wrong samples (zeros), so the contract says requires start >= 0")
 
 
 def test_history_ring() -> None:
@@ -199,12 +184,6 @@ def test_history_ring() -> None:
     check("a wrong-width or empty block changes nothing and does not raise",
           ring.total_written == 0 and not ring._buffer.any())
 
-    ring = HistoryRing(10, 1)
-    ring.write(np.arange(1, 6, dtype=np.float32))
-    got = ring.read_range(-3, 4)
-    check_known("read_range with a negative start on a ring that has not filled is None",
-                got is None, "negative-start",
-                "it returns the wrong frames (zeros), so the contract says requires start >= 0")
 
 
 def test_block_queue() -> None:
@@ -262,10 +241,8 @@ if __name__ == "__main__":
     test_history_ring()
     test_block_queue()
     print()
-    for k in known:
-        print("  KNOWN ", k)
     for f in failures:
         print("  FAIL  ", f)
     print(f"{'FAIL' if failures else 'PASS'}: ring buffer contracts"
-          f" ({len(failures)} failed, {len(known)} known)")
+          f" ({len(failures)} failed)")
     sys.exit(1 if failures else 0)

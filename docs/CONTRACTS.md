@@ -9,7 +9,7 @@ function (what the hidden state stands for).
 ## Where
 
 A `Contract:` block at the end of the docstring, after the existing text. A class gets
-one for its hidden state; each method it owns gets one for the call.
+one for its hidden state; each method that matters gets one for the call.
 
 ## Clauses
 
@@ -40,9 +40,11 @@ one for its hidden state; each method it owns gets one for the call.
 
 ## Where a contract cannot reach
 
-Threads, timing, the UI and sound. A contract describes a call that nothing overlaps;
-a torn read, a missed deadline or a click are checked by other tests and by the Owner's
-ear.
+Threads, timing, the UI and sound. A contract describes a call that nothing overlaps.
+A torn read is concurrency: it stays with the threaded tests
+(`tools/test_w1_core_ringbuffer.py`), and a missed deadline or a click with other tests
+and the Owner's ear. Behaviour outside a `requires` is owed nothing, so a contract may
+name it in a note but no test pins it.
 
 ## Where they are so far
 

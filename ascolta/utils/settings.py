@@ -177,10 +177,16 @@ def _coerce(target: Any, data: dict[str, Any]) -> None:
         ensures  a key that is not a field is ignored, and so is data that is not a dict;
                  a value the field's type cannot take (see _finite and _as_bool) leaves
                  that field as it was; an int field takes int(value) of a finite number
-                 or of text that reads as a whole number, a float field float(value) of a
-                 finite number or numeric text, a bool field _as_bool(value), a str field
-                 str(value) of anything (None becomes "None"), a list field list(value)
-                 of anything iterable (a text becomes its characters)
+                 or of text int() accepts ("5" yes; "48000.0" and " 1e3 " no, they leave
+                 the field alone), a float field float(value) of a finite number or
+                 numeric text, a bool field _as_bool(value), a str field str(value) of
+                 anything (None becomes "None"; on Python 3.11 an int of over 4300 digits
+                 cannot become text, so the field is left alone), a list field
+                 list(value) of anything iterable (a text becomes its characters, a
+                 number leaves the field alone). A field whose default is None (the
+                 window position) takes int(value) of a finite number whose size is at
+                 most 100000, and refuses anything else, text included; once it holds an
+                 int, later values take the int rule above, without the size limit.
     """
     if not isinstance(data, dict):
         return
@@ -390,19 +396,26 @@ class SettingsManager:
 
         Contract:
             requires every numeric field is finite (load() has that, since _coerce
-                     refuses NaN and infinity; max(lo, min(hi, nan)) would give hi)
+                     refuses NaN and infinity; max(lo, min(hi, nan)) would give hi, so
+                     a NaN preamp_db would become 12.0)
             updates  the fields of self.settings
-            ensures  after it, for any values the fields held: audio.channels is 1 or 2,
-                     sample_rate is in [8000, 384000], block_size in [128, 8192],
-                     bit_depth in (16, 24, 32), catch_seconds in [5, 120], preamp_db in
-                     [-24, 12] and a multiple of 0.5, guard_reset in ("take", "keep");
-                     analysis.fft_size in [1024, 16384], bands in [12, 96], tempo_min in
-                     [40, 160], tempo_max in [tempo_min + 20, 260], tuning_reference in
-                     [410, 470], chord_sensitivity in [0, 1]; ui.frame_rate in [20, 120],
-                     look, readouts, display and analyser_view are known names; no two
-                     hotkeys clash. The other fields follow the same rule: a range or a
-                     set of names, and a value outside it becomes the nearest bound or
-                     the default.
+            ensures  for finite values: a number outside its range becomes the nearest
+                     bound, and a name outside its set becomes that field's default.
+                     audio.channels is 1 or 2 (anything above 1 is 2), sample_rate is in
+                     [8000, 384000], block_size in [128, 8192], catch_seconds in
+                     [5, 120], preamp_db in [-24, 12] and a multiple of 0.5; bit_depth
+                     not in (16, 24, 32) becomes 24, guard_reset not in ("take", "keep")
+                     becomes "take". analysis.fft_size is in [1024, 16384], bands in
+                     [12, 96], tempo_min in [40, 160], tempo_max in [tempo_min + 20, 260],
+                     tuning_reference in [410, 470], chord_sensitivity in [0, 1].
+                     spectrum_low and spectrum_high are fixed as a pair: low in
+                     [10, 8000], high at most 24000, high >= 4 x low (so a low of 8000
+                     under a high of 9000 becomes 6000 and 24000). ui.frame_rate is in
+                     [20, 120]; look "rack" becomes "officina", an unknown look becomes
+                     "notte", readouts and display and analyser_view become their defaults
+                     when unknown. No two hotkeys clash: a clashing action goes back to
+                     its default key, or to "" when that is taken too. The other fields
+                     follow the same two rules.
         """
         audio = self.settings.audio
         audio.channels = 1 if audio.channels <= 1 else 2

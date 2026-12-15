@@ -33,9 +33,8 @@ class AnalysisRing:
         convention:     capacity >= 1; for every i in [max(0, written - capacity), written):
                         _buffer[i % capacity] is stream[i] as float32 (NaN included)
         correspondence: the ring stands for stream[max(0, written - capacity) : written]
-        The clauses on each method describe a call that no other call overlaps; what an
-        overlap does (a torn read comes back as None) is a matter of threads, which these
-        clauses do not cover.
+        The clauses on each method describe a call that no other call overlaps. A torn
+        read is concurrency: it stays with the threaded tests.
     """
 
     def __init__(self, capacity: int) -> None:
@@ -112,14 +111,16 @@ class AnalysisRing:
 
         Contract:
             requires start >= 0 (a negative start on a ring that has not yet filled
-                     reads from the wrong place and returns zeros, not None);
-                     out is None or a 1-D array
-            updates  out, even when the result is None for a torn read (the copy happens
-                     first); out is not touched when the range is refused up front
-            ensures  None if count <= 0 or count > capacity, if start + count > written,
-                     if start < written - capacity, or if the writer lapped the copy;
-                     otherwise stream[start : start + count] as float32, in out itself
-                     when out.shape[0] == count and in a new array when it is not
+                     returns unwritten zeros mixed with real samples, not None);
+                     out is None or a 1-D float32 array
+            updates  out, whenever the range is not refused up front
+            ensures  None if count <= 0 or count > capacity, if start + count > written
+                     or if start < written - capacity; otherwise
+                     stream[start : start + count] as float32, in out itself when
+                     out.shape[0] == count and in a new array when it is not
+
+        Outside the contract: a writer running at the same time can make this return None
+        (a torn read); tools/test_w1_core_ringbuffer.py checks that with threads.
         """
         count = int(count)
         start = int(start)
@@ -155,10 +156,13 @@ class AnalysisRing:
         Contract:
             requires 0 <= count <= capacity (count > capacity raises ValueError; a
                      negative count fails inside numpy), out is None or a 1-D float32 array
-            updates  out, even when the result is None (a torn read fills it first)
-            ensures  None if written < count or the writer lapped the copy, otherwise
-                     stream[written - count : written], in out itself when
-                     out.shape[0] == count and in a new array when it is not
+            updates  out, whenever written >= count
+            ensures  None if written < count, otherwise stream[written - count : written],
+                     in out itself when out.shape[0] == count and in a new array when
+                     it is not
+
+        Outside the contract: a writer running at the same time can make this return None
+        (a torn read); tools/test_w1_core_ringbuffer.py checks that with threads.
         """
         count = int(count)
         if count > self._capacity:
@@ -203,8 +207,8 @@ class HistoryRing:
                         _buffer[i % capacity] is stream[i] as float32 (NaN included)
         correspondence: the ring stands for stream[max(0, written - capacity) : written],
                         every channel
-        The clauses on each method describe a call that no other call overlaps; threads
-        are not covered by them.
+        The clauses on each method describe a call that no other call overlaps. A torn
+        read is concurrency: it stays with the threaded tests.
     """
 
     def __init__(self, frames: int, channels: int) -> None:
@@ -267,12 +271,14 @@ class HistoryRing:
 
         Contract:
             requires start >= 0 (a negative start on a ring that has not yet filled
-                     reads from the wrong place and returns zeros, not None)
+                     returns unwritten zeros mixed with real frames, not None)
             ensures  an empty (0, channels) float32 array if count <= 0; None if
-                     count > capacity, if start + count > written, if
-                     start < written - capacity, or if the writer lapped the copy;
-                     otherwise a new (count, channels) float32 array equal to
-                     stream[start : start + count]
+                     count > capacity, if start + count > written or if
+                     start < written - capacity; otherwise a new (count, channels)
+                     float32 array equal to stream[start : start + count]
+
+        Outside the contract: a writer running at the same time can make this return None
+        (a torn read); tools/test_w1_core_ringbuffer.py checks that with threads.
         """
         start, count = int(start), int(count)
         if count <= 0:

@@ -33,6 +33,9 @@ paths._data_dir = SCRATCH / "data"  # before anything asks for it
 from ascolta.utils.settings import (  # noqa: E402
     SCHEMA_VERSION,
     AudioSettings,
+    Settings,
+    UISettings,
+    hotkey_conflicts,
     SettingsManager,
     _as_bool,
     _coerce,
@@ -117,6 +120,51 @@ def test_coerce() -> None:
         _coerce(audio, junk)  # not a dict: ignored, nothing raised
     _coerce(audio, {"sample_rate": True})
     check("a bool is not a number for an int field", audio.sample_rate == 44100)
+
+
+def test_coerce_list_and_position() -> None:
+    print("_coerce: list fields and the window position")
+    st = Settings()
+    _coerce(st, {"recent_files": "abc"})
+    check("a text for a list field becomes the list of its characters",
+          st.recent_files == ["a", "b", "c"])
+    _coerce(st, {"recent_files": ["x.wav", "y.wav"]})
+    check("a list for a list field is taken", st.recent_files == ["x.wav", "y.wav"])
+    _coerce(st, {"recent_files": 5})
+    check("a number for a list field leaves it alone", st.recent_files == ["x.wav", "y.wav"])
+
+    for value, want in [(50, 50), (-100000, -100000), (100000, 100000), (12.7, 12),
+                        (100001, None), (-100001, None), ("5", None), (True, None),
+                        (math.nan, None), (math.inf, None), (None, None), ([1], None)]:
+        ui = UISettings()
+        _coerce(ui, {"window_x": value, "window_y": value})
+        check(f"window position {value!r} is {'taken as ' + str(want) if want is not None else 'refused'}",
+              ui.window_x == want and ui.window_y == want, f"got {ui.window_x}")
+
+
+def test_hotkey_clash() -> None:
+    print("_validate: no two hotkeys clash")
+    pool = ["F8", "F9", "F10", "F11", "F1", "", "Ctrl+R", "F8"]
+    rng = np.random.default_rng(5)
+    bad = []
+    for case in range(200):
+        keys = {a: pool[int(rng.integers(0, len(pool)))] for a in ("record", "pause", "stop", "catch")}
+        path = SCRATCH / "cfg" / f"hk{case}.json"
+        path.write_text(json.dumps({"version": SCHEMA_VERSION, "settings": {"hotkeys": keys}}),
+                        encoding="utf-8")
+        h = SettingsManager(path=path).hotkeys
+        now = {a: getattr(h, a) for a in keys}
+        if hotkey_conflicts(now):
+            bad.append(f"{keys} -> {now}")
+            break
+    check("hotkeys loaded from a file never clash", not bad, bad[0] if bad else "")
+    path = SCRATCH / "cfg" / "hk_fixed.json"
+    path.write_text(json.dumps({"version": SCHEMA_VERSION, "settings": {"hotkeys": {
+        "record": "F10", "pause": "F10"}}}), encoding="utf-8")
+    h = SettingsManager(path=path).hotkeys
+    check("a clash goes back to the action's default key, or to none if taken",
+          h.record != h.pause and not hotkey_conflicts(
+              {a: getattr(h, a) for a in ("record", "pause", "stop", "catch")}))
 
 
 def garbage(rng: np.random.Generator):
@@ -210,7 +258,9 @@ def test_load_clamps() -> None:
 if __name__ == "__main__":
     test_edge_helpers()
     test_coerce()
+    test_coerce_list_and_position()
     test_load_clamps()
+    test_hotkey_clash()
     print()
     for f in failures:
         print("  FAIL  ", f)

@@ -64,6 +64,9 @@ def test_db_to_lin() -> None:
     check("-inf is 0.0, +inf is inf, NaN is NaN",
           db_to_lin(-math.inf) == 0.0 and db_to_lin(math.inf) == math.inf
           and math.isnan(db_to_lin(math.nan)))
+    check("never negative, and 0.0 once it underflows (about -6500 dB and below)",
+          all(db_to_lin(x) >= 0.0 for x in rng.uniform(-1e4, 0.0, 500))
+          and db_to_lin(-7000.0) == 0.0 and db_to_lin(-6000.0) > 0.0)
     # A clamped value always lands in the gain range, so the composition is safe.
     wide = rng.uniform(-1.0, 1.0, 500) * 1e308
     comp = [db_to_lin(_clamp_db(x)) for x in wide]

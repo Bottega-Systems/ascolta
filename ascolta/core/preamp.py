@@ -57,8 +57,9 @@ def db_to_lin(db: float) -> float:
     Contract:
         requires db is a real number below about 6100 (a Python float above that
                  raises OverflowError; the callers pass _clamp_db's result)
-        ensures  10 ** (db / 20) as a float: positive and strictly increasing in db for
-                 finite db, 1.0 at 0 dB, 0.0 at -inf and nan at nan
+        ensures  10 ** (db / 20) as a float, never negative: strictly increasing and
+                 positive from about -6400 dB up (below that it underflows, and is 0.0
+                 from about -6500 dB down), 1.0 at 0 dB, 0.0 at -inf, nan at nan
     """
     return float(10.0 ** (db / 20.0))
 
