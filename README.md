@@ -398,6 +398,10 @@ encoding costs CPU on the writer thread).
 **The recording is silent.** Check the SIGNAL lamp. For loopback, something must actually
 be playing; for a microphone, check the Windows privacy setting for microphone access.
 
+**Known limits.** White noise can lock a tempo of about 83 BPM; the Officina look's
+scope page needs a wide window; after toggling FINE, old peaks fade over a few seconds.
+The full list is in [the release notes](docs/RELEASE_NOTES.md#known-limits).
+
 ---
 
 ## Support

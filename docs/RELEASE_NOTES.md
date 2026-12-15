@@ -62,6 +62,11 @@ A green automatic run is not evidence that capture works.
   running beside a DAW, which is heavy CPU load.
 - The scope's tests check its pitch-to-angle fold on a different transform than the app
   uses, so nothing automatic covers where a note lands on the scope.
+- White noise can still lock a tempo, at about 83 BPM: its random peaks look like a
+  pulse. A steady tone or a held chord no longer locks one.
+- In the Officina look, the scope page needs a window wider than many laptop screens.
+- After switching FINE on or off, the scope's held peaks from the old setting fade over a
+  few seconds instead of clearing at once.
 
 ## Support
 
