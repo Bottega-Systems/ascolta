@@ -8,7 +8,7 @@ rack-mount instrument panel around a 14-segment LED display.
 By **Analog Coyote**. Free and open source. If it is useful to you, you can
 [support it on Ko-fi](https://ko-fi.com/analogcoyote).
 
-![version](https://img.shields.io/badge/version-3.0.0-c9544d.svg)
+![version](https://img.shields.io/badge/version-3.0.1-c9544d.svg)
 ![python](https://img.shields.io/badge/python-3.11-4a9b6e.svg)
 ![licence](https://img.shields.io/badge/licence-MIT-4f7ec9.svg)
 
