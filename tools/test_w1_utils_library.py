@@ -125,6 +125,12 @@ def test_entry() -> None:
           "and it gets an id and a date",
           old.audio_format == "flac" and old.filename == "take.flac" and old.id
           and old.created is not None)
+    raws = [1, 0, 1.0, 0.0, 2, -1, "yes", None, True, False]
+    flags = [RecordingEntry.from_dict({"filepath": "C:/x/a.wav", "favorite": raw}).favorite
+             for raw in raws]
+    check("a favourite stored as 0 or 1 is a flag, as in settings; anything else is not",
+          flags == [True, False, True, False, False, False, False, False, True, False],
+          str(list(zip(raws, flags))))
     try:
         RecordingEntry.from_dict({})
         refused = False

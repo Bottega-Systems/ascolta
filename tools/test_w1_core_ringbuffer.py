@@ -210,6 +210,35 @@ def test_history_ring() -> None:
           np.array_equal(copy_ring.read_range(0, 10), stereo(0, 10)))
 
 
+class _WriteSpy:
+    """Stands in for a ring's buffer and notes what the ring had published by each write."""
+
+    def __init__(self, ring) -> None:
+        self.ring = ring
+        self.published: list[int] = []
+
+    def __setitem__(self, key, value) -> None:
+        self.published.append(self.ring.total_written)
+
+
+def test_publish_after_data() -> None:
+    print("the write counter is published after the data")
+    ring = AnalysisRing(16)
+    spy = _WriteSpy(ring)
+    ring._buffer = spy
+    ring.write(np.arange(40, dtype=np.float32))  # longer than the ring
+    check("AnalysisRing: an oversize write fills the buffer before the counter moves",
+          spy.published and all(p == 0 for p in spy.published) and ring.total_written == 40,
+          f"{spy.published}")
+    history = HistoryRing(16, 2)
+    spy = _WriteSpy(history)
+    history._buffer = spy
+    history.write(np.zeros((40, 2), dtype=np.float32))
+    check("HistoryRing: an oversize write fills the buffer before the counter moves",
+          spy.published and all(p == 0 for p in spy.published) and history.total_written == 40,
+          f"{spy.published}")
+
+
 def test_block_queue() -> None:
     print("BlockQueue")
     queue = BlockQueue(max_blocks=3)
@@ -244,6 +273,7 @@ def main() -> int:
     test_analysis_ring_ranges()
     test_analysis_ring_tear()
     test_history_ring()
+    test_publish_after_data()
     test_block_queue()
     print()
     if known:

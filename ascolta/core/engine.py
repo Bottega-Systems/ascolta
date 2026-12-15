@@ -302,7 +302,7 @@ class CaptureEngine:
                 exclusive=exclusive,
                 on_block=lambda block: self._on_stream_block(block, generation),
                 on_error=lambda message: self._on_stream_error(message, generation),
-                on_xrun=self._on_xrun,
+                on_xrun=lambda message: self._on_xrun(message, generation),
             )
             try:
                 backend = self.registry.backend_for(device)
@@ -578,7 +578,9 @@ class CaptureEngine:
         count = int(min(seconds * rate, mark, max(0, usable)))
         return history.read_range(mark - count, count)
 
-    def _on_xrun(self, message: str) -> None:
+    def _on_xrun(self, message: str, generation: int | None = None) -> None:
+        if generation is not None and generation != self._generation:
+            return  # a source already closed: its late xruns are not this stream's
         self._xrun_count += 1
         now = time.monotonic()
         if now - self._last_xrun_log > 5.0:

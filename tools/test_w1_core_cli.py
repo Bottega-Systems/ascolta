@@ -272,6 +272,11 @@ def test_record(tmp: Path) -> None:
                         "-t", "0.2")
     check("[F-CLI-1] FLAC at --depth 32 says 24-bit, which is what it writes",
           "FLAC 24-bit" in text and "32-bit" not in text, text.splitlines()[1] if text else "")
+    code, text = record(tmp, "-d", "portaudio:4", "-o", str(tmp / "f32.wav"), "--depth", "32",
+                        "-t", "0.2")
+    check("a 32-bit WAV is printed as what it is, 32-bit float, from the subtype written",
+          "WAV 32-bit float" in text and sf.info(str(tmp / "f32.wav")).subtype == "FLOAT",
+          text.splitlines()[1] if text else "")
     code, text = record(tmp, "-d", "portaudio:4", "-o", str(tmp / "v.ogg"), "-t", "0.2")
     check("[F-CLI-1] OGG prints no bit depth", "-bit" not in text, text)
 

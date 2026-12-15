@@ -75,8 +75,8 @@ def record(args: argparse.Namespace) -> int:
 
     session = engine.session
     print(f"\nSource : {device.display_name}")
-    depth = {AudioFormat.OGG: "", AudioFormat.FLAC: f" {min(args.depth, 24)}-bit"}.get(
-        audio_format, f" {args.depth}-bit")
+    depth = {"PCM_16": " 16-bit", "PCM_24": " 24-bit", "FLOAT": " 32-bit float"}.get(
+        audio_format.subtype(args.depth), "")
     print(f"Format : {audio_format.label}{depth}, "
           f"{session.sample_rate / 1000:g} kHz, "
           f"{'stereo' if session.channels > 1 else 'mono'}")

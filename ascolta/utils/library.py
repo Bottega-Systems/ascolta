@@ -130,7 +130,11 @@ def _clean_types(values: dict[str, Any]) -> None:
     tags = values.get("tags")
     values["tags"] = [t for t in tags if isinstance(t, str)] if isinstance(tags, list) else []
     if "favorite" in values and not isinstance(values["favorite"], bool):
-        values["favorite"] = False
+        # 0 and 1 are a flag too (as in settings); anything else is not.
+        flag = values["favorite"]
+        values["favorite"] = (
+            bool(flag) if isinstance(flag, (int, float)) and flag in (0, 1) else False
+        )
 
 
 def format_size(size: float) -> str:

@@ -333,6 +333,14 @@ def test_levels() -> None:
     stream.config.on_xrun("input overflow")
     stream.config.on_xrun("input overflow")
     check("xruns are counted", engine.xrun_count == 2)
+    old_xrun = stream.config.on_xrun
+    engine.start_monitoring(MIC, RATE, 2, block_size=2048)  # a new stream; the old one is stale
+    before = engine.xrun_count
+    old_xrun("a late overflow from the closed stream")
+    check("an xrun from a stream already closed is not counted", engine.xrun_count == before,
+          f"{before} -> {engine.xrun_count}")
+    backend.streams[-1].config.on_xrun("an overflow on the live stream")
+    check("... while one from the live stream still is", engine.xrun_count == before + 1)
 
     default = LevelSnapshot()
     check("an empty LevelSnapshot reads zero, and peak_max of no channels is 0",
