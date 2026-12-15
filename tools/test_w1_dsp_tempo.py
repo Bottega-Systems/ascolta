@@ -50,13 +50,14 @@ def finish() -> int:
     return 0
 
 
-def pulse_train(bpm: float, seconds: float = 12.0, frame_rate: float = FRAME_RATE) -> np.ndarray:
-    """An onset envelope with one impulse per beat."""
+def pulse_train(bpm: float, seconds: float = 12.0, frame_rate: float = FRAME_RATE,
+                strength: float = 100.0) -> np.ndarray:
+    """An onset envelope with one impulse per beat. A real drum hit scores about 200."""
     n = int(seconds * frame_rate)
     envelope = np.zeros(n, dtype=np.float32)
     period = 60.0 * frame_rate / bpm
     positions = np.round(np.arange(0, n, period)).astype(int)
-    envelope[positions[positions < n]] = 1.0
+    envelope[positions[positions < n]] = strength
     return envelope
 
 
@@ -103,10 +104,9 @@ def test_onsets() -> None:
     t = np.arange(2048 + 512 * 60) / RATE
     tone = (0.5 * np.sin(2 * np.pi * 440.0 * t)).astype(np.float32)
     scores = [steady.push(tone[i * 512: i * 512 + 2048]) for i in range(60)]
-    check_known("a steady tone stops producing onsets once it has been heard for a while",
-                max(scores[40:]) < 0.05 * hit, "F-TEMPO-1",
-                f"strength up to {max(scores[40:]):.1f} per frame, against {hit:.1f} for a "
-                "real burst: per-band whitening scales leakage residue up to full size")
+    check("[F-TEMPO-1] a steady tone stops producing onsets once it has been heard for a while",
+          max(scores[40:]) < 0.05 * hit,
+          f"strength up to {max(scores[40:]):.1f} per frame, against {hit:.1f} for a real burst")
 
     array = tracker.array()
     check("array() is the envelope as float32",
@@ -203,25 +203,30 @@ def test_end_to_end() -> None:
     # At 150 BPM a beat is 37.5 frames, so the autocorrelation peak is split across
     # lags 37 and 38 (0.48 each) while the half-time lag, 75, is whole (0.93) and wins.
     halves = {bpm: audio_tempo(click_track(bpm, 12.0)).bpm for bpm in (150.0, 190.0)}
-    check_known("clicks at 150 and 190 BPM read their own tempo, not half of it",
-                all(abs(got - bpm) / bpm < 0.01 for bpm, got in halves.items()), "F-TEMPO-2",
-                ", ".join(f"{b:g}->{g:.1f}" for b, g in halves.items()))
+    check("[F-TEMPO-2] clicks at 150 and 190 BPM read their own tempo, not half of it",
+          all(abs(got - bpm) / bpm < 0.01 for bpm, got in halves.items()),
+          ", ".join(f"{b:g}->{g:.1f}" for b, g in halves.items()))
+    sweep = {bpm: audio_tempo(click_track(float(bpm), 12.0)) for bpm in range(65, 196, 10)}
+    check("[F-TEMPO-2] clicks every 10 BPM from 65 to 195, on and off the frame grid, "
+          "read within 1% and lock",
+          all(abs(e.bpm - bpm) / bpm < 0.01 and e.locked for bpm, e in sweep.items()),
+          ", ".join(f"{b}->{e.bpm:.1f}" for b, e in sweep.items()
+                    if abs(e.bpm - b) / b >= 0.01 or not e.locked))
     # At the ends of the range the refined lag lands a hair outside it (59.89 BPM,
     # 200.58 BPM) and the true candidate is thrown away.
     edges = {bpm: audio_tempo(click_track(bpm, 12.0)).bpm for bpm in (60.0, 200.0)}
-    check_known("clicks at 60 and 200 BPM, the ends of the range, read 60 and 200",
-                all(abs(got - bpm) / bpm < 0.01 for bpm, got in edges.items()), "F-TEMPO-3",
-                ", ".join(f"{b:g}->{g:.1f}" for b, g in edges.items()))
+    check("[F-TEMPO-3] clicks at 60 and 200 BPM, the ends of the range, read 60 and 200",
+          all(abs(got - bpm) / bpm < 0.01 for bpm, got in edges.items()),
+          ", ".join(f"{b:g}->{g:.1f}" for b, g in edges.items()))
 
     t = np.arange(RATE * 12) / RATE
     steady = audio_tempo((0.5 * np.sin(2 * np.pi * 440.0 * t)).astype(np.float32))
-    check_known("a steady sine, which has no pulse at all, does not lock a tempo",
-                not steady.locked, "F-TEMPO-1",
-                f"{steady.bpm:.1f} BPM, confidence {steady.confidence:.2f}, locked")
+    check("[F-TEMPO-1] a steady sine, which has no pulse at all, does not lock a tempo",
+          not steady.locked, f"{steady.bpm:.1f} BPM, confidence {steady.confidence:.2f}")
     chord = sum(0.2 * np.sin(2 * np.pi * f * t) for f in (261.626, 329.628, 391.995))
     held = audio_tempo(chord.astype(np.float32))
-    check_known("a held chord does not lock a tempo", not held.locked, "F-TEMPO-1",
-                f"{held.bpm:.1f} BPM, confidence {held.confidence:.2f}, locked")
+    check("[F-TEMPO-1] a held chord does not lock a tempo", not held.locked,
+          f"{held.bpm:.1f} BPM, confidence {held.confidence:.2f}")
     quiet = audio_tempo(np.zeros(RATE * 12, dtype=np.float32))
     check("digital silence gives no tempo and no lock", quiet.bpm == 0.0 and not quiet.locked)
 

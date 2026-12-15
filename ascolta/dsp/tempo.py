@@ -29,6 +29,17 @@ from .filters import PercussiveSplitter, log_band_matrix, maximum_filter_1d
 #: score, so 1.25 means "beat the standing answer by a quarter or leave it alone".
 SWITCH_MARGIN = 1.25
 
+#: A band whose percussive energy is this small a fraction of the loudest band's total
+#: energy is leakage and rounding residue, not a drum. Whitening divides every band by
+#: its own running maximum, which would otherwise scale that residue up to full size.
+WHITEN_FLOOR = 3e-2
+
+#: The tallest onset in the envelope has to reach this, or there is nothing to time. A
+#: real drum hit scores about 200; a steady tone or a held chord leaves residue under 3.
+#: The estimator rescales the envelope to 1.0, so without this floor it finds a "pulse"
+#: in that residue and reports it with full confidence.
+MIN_ONSET_PEAK = 5.0
+
 
 @dataclass
 class TempoEstimate:
@@ -57,6 +68,7 @@ class OnsetTracker:
 
         self._previous: np.ndarray | None = None
         self._floor: np.ndarray | None = None
+        self._level = 0.0
         capacity = max(64, int(history_seconds * self.frame_rate))
         self.envelope: deque[float] = deque(maxlen=capacity)
         self.frame_index = 0
@@ -64,6 +76,7 @@ class OnsetTracker:
     def reset(self) -> None:
         self._previous = None
         self._floor = None
+        self._level = 0.0
         self._splitter.reset()
         self.envelope.clear()
         self.frame_index = 0
@@ -100,7 +113,9 @@ class OnsetTracker:
             self._floor *= 0.94
             np.maximum(self._floor, percussive, out=self._floor)
 
-        whitened = percussive / (self._floor + 1e-6)
+        # How loud the loudest band has lately been, forgetting over about a second.
+        self._level = max(self._level * 0.99, float(bands.max()))
+        whitened = percussive / (self._floor + WHITEN_FLOOR * self._level + 1e-6)
         compressed = np.log1p(whitened * 8.0)
 
         if self._previous is None:
@@ -166,7 +181,7 @@ class TempoAnalyzer:
         # Remove the slow-moving floor so loud passages do not dominate the correlation.
         smoothed = _moving_average(signal, int(self.frame_rate * 0.5) | 1)
         signal = np.maximum(signal - smoothed, 0.0)
-        if signal.max() <= 1e-9:
+        if signal.max() < MIN_ONSET_PEAK:
             return self._last
         signal /= signal.max()
 
@@ -203,7 +218,9 @@ class TempoAnalyzer:
             lag = int(lags[index])
             period = _refine_lag(autocorr, lag)
             candidate_bpm = 60.0 * self.frame_rate / max(1e-6, period)
-            if not self.min_bpm <= candidate_bpm <= self.max_bpm:
+            # The refined lag can land a hair past the end of the range (59.89 BPM for
+            # a true 60): allow a little slack so a tempo at the edge is not discarded.
+            if not self.min_bpm * 0.98 <= candidate_bpm <= self.max_bpm * 1.02:
                 continue
             score = float(scores[index]) * (0.4 + 0.6 * _comb_score(signal, period))
             scored.append((candidate_bpm, score, float(salience[index])))
@@ -347,14 +364,26 @@ def _metrical_salience(autocorr: np.ndarray, lags: np.ndarray) -> np.ndarray:
     beats: the first is a real subdivision, but nothing whatsoever repeats every 2.25
     beats, so its sum comes up short however tall its own peak is.
     """
+    # A beat that is not a whole number of frames puts its peak between two lags, and
+    # the multiples fall between lags too (150 BPM is 37.5 frames: 0.48 at 37 and at
+    # 38, against 0.93 at the whole-number 75). A lag that is half a frame out is
+    # 0.5 * m frames out at its m-th multiple, so each multiple reads the tallest value
+    # within that distance. Otherwise a tempo is marked down for where it falls on the
+    # grid, and the reading drops to a whole-frame sub-multiple that is not in the audio.
+    positive = np.maximum(autocorr, 0.0)
     total = np.zeros(lags.size, dtype=np.float64)
     weights = np.zeros(lags.size, dtype=np.float64)
     for multiple, weight in _METRICAL_WEIGHTS:
+        reach = (multiple + 1) // 2
+        nearby = positive.copy()
+        for shift in range(1, reach + 1):
+            np.maximum(nearby[shift:], positive[:-shift], out=nearby[shift:])
+            np.maximum(nearby[:-shift], positive[shift:], out=nearby[:-shift])
         positions = np.rint(lags * multiple).astype(np.int64)
         valid = positions < autocorr.size
         if not valid.any():
             continue
-        total[valid] += weight * np.maximum(autocorr[positions[valid]], 0.0)
+        total[valid] += weight * nearby[positions[valid]]
         weights[valid] += weight
     return total / np.maximum(weights, 1e-9)
 
@@ -382,16 +411,20 @@ def _comb_score(signal: np.ndarray, period: float) -> float:
     if positions.size < 3:
         return 0.0
 
-    best = 0.0
-    for offset in np.linspace(0, period, 12, endpoint=False):
-        on_beat = np.clip((positions + offset).astype(int), 0, signal.size - 1)
-        # Half a period away is the strongest place to look for a competing pulse.
-        off_beat = np.clip(
-            (positions + offset + period / 2).astype(int), 0, signal.size - 1
-        )
-        contrast = float(signal[on_beat].mean()) - 0.55 * float(signal[off_beat].mean())
-        best = max(best, contrast)
-    return max(0.0, best)
+    # Try every whole-frame phase of the grid. A fixed handful of offsets (the old
+    # twelve) is a gap of 8 frames at 60 BPM, wide enough to step clean over a one-frame
+    # click and score a perfect pulse train at nothing.
+    # Each look takes the tallest of three neighbouring frames, because a period that is
+    # not a whole number of frames puts the events on alternate sides of the grid.
+    signal = np.maximum(signal, np.maximum(np.roll(signal, 1), np.roll(signal, -1)))
+    offsets = np.arange(0.0, period, 1.0)[:, None]
+    on_beat = np.clip((positions[None, :] + offsets).astype(int), 0, signal.size - 1)
+    # Half a period away is the strongest place to look for a competing pulse.
+    off_beat = np.clip(
+        (positions[None, :] + offsets + period / 2).astype(int), 0, signal.size - 1
+    )
+    contrast = signal[on_beat].mean(axis=1) - 0.55 * signal[off_beat].mean(axis=1)
+    return max(0.0, float(contrast.max()))
 
 
 def _beat_phase(signal: np.ndarray, period_frames: float) -> tuple[float, float]:
