@@ -86,17 +86,15 @@ def test_analysis_ring() -> None:
     # A block longer than the ring keeps only its tail.
     ring.write(ramp(1000, 250))
     check("a block longer than the ring is counted in full", ring.total_written == 370)
-    check_known("a block longer than the ring keeps its newest samples, in order",
-                np.array_equal(ring.latest(100), ramp(1150, 100)), "F-RING-1",
-                "the tail is stored at index 0 but read from total_written % capacity")
+    check("[F-RING-1] a block longer than the ring keeps its newest samples, in order",
+          np.array_equal(ring.latest(100), ramp(1150, 100)))
 
     # After an over-long block the write position must still agree with the counter:
     # the next small block has to land right after the tail, not somewhere inside it.
     ring.write(ramp(5000, 10))
     expect = np.concatenate([ramp(1160, 90), ramp(5000, 10)])
-    check_known("a small block after an over-long one is read back in order",
-                np.array_equal(ring.latest(100), expect), "F-RING-1",
-                "latest(100) is not the last 100 samples written")
+    check("[F-RING-1] a small block after an over-long one is read back in order",
+          np.array_equal(ring.latest(100), expect))
 
     ring.reset()
     check("reset() empties the ring",
@@ -197,14 +195,12 @@ def test_history_ring() -> None:
     big.write(ramp(0, 40))
     check("a block longer than the ring is counted in full", big.total_written == 40)
     got = big.read_range(24, 16)
-    check_known("a block longer than the ring keeps its newest frames, in order",
-                got is not None and np.array_equal(got[:, 0], ramp(24, 16)), "F-RING-1",
-                "the tail is stored at index 0 but read from total_written % capacity")
+    check("[F-RING-1] a block longer than the ring keeps its newest frames, in order",
+          got is not None and np.array_equal(got[:, 0], ramp(24, 16)))
     big.write(ramp(40, 4))
     got = big.read_range(28, 16)
-    check_known("a small block after an over-long one is read back in order",
-                got is not None and np.array_equal(got[:, 0], ramp(28, 16)), "F-RING-1",
-                "the frames come back out of order")
+    check("[F-RING-1] a small block after an over-long one is read back in order",
+          got is not None and np.array_equal(got[:, 0], ramp(28, 16)))
 
     src = stereo(0, 10)
     copy_ring = HistoryRing(32, 2)
