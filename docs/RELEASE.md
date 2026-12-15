@@ -11,22 +11,22 @@ does on real hardware — and **a green CI run is never, on its own, a release.*
 - [x] **No font file is in the repository, and the build embeds none** *(2026-12-08)*.
       `tools/check_bundle.py` fails an exe that carries a font file under `ascolta/`, or
       the old segment font anywhere.
-- [ ] **The public repository starts from one commit:** a fresh repository holding the
+- [x] *(2026-12-15: a fresh clone showed one commit, db82e24, authored and committed as Analog Coyote; tests passed; scan clean)* **The public repository starts from one commit:** a fresh repository holding the
       tree of `main` and none of the old history. The old repository stays private as the
       archive. **The one commit is authored and committed as `Analog Coyote`**, with an
       address that is not a personal one. Ticked when a fresh clone of the new repository
       shows exactly one commit, `git log --format='%an %ae %cn %ce'` shows only that name
       and address, the tests pass, and the privacy scan is clean.
-- [ ] **The privacy scan** reads every file of the tree that is about to be published and
+- [x] *(2026-12-15: clean, 131 files of the published tree)* **The privacy scan** reads every file of the tree that is about to be published and
       fails on a personal name, an email address, a path on somebody's machine, a private
       link, or the name of unpublished work. Its word list is kept outside the repository,
       because it is a list of the very words that must not be published. Whoever runs it
       on the fresh repository writes the date and the result here. *The change that
       prepared this was scanned on 2026-12-08: clean, 130 files.*
-- [ ] **`main` is protected on the new repository** before it goes public: pull requests
+- [ ] *(2026-12-15: pull requests only and no force-push are on; the three checks are not yet required, the Owner's setting in the organisation's ruleset)* **`main` is protected on the new repository** before it goes public: pull requests
       only, no force-push, and the checks `test`, `stamp` and `references` required.
 - [x] **The copyright line** reads `Analog Coyote` *(the Owner, 2026-12-08)*.
-- [ ] Make the repository public, and **watch the first CI run on `main` go green.**
+- [x] *(2026-12-15: public; the first CI run on `main` went green)* Make the repository public, and **watch the first CI run on `main` go green.**
 
 ## Every release
 
@@ -35,24 +35,24 @@ build, and `check_bundle`.
 
 **By hand, in this order:**
 
-- [ ] **On an idle machine**, `python tools/test_stability.py --profile both`.
+- [x] *(3.0.1, 2026-12-15: all targets met)* **On an idle machine**, `python tools/test_stability.py --profile both`.
       **Idle matters**: it runs the engine in real time, and under CPU load the tempo
       readout can jump a pulse and fail the deviation check. *Measured 2026-09-22:
       0.01 BPM deviation idle, twice; 4.95 BPM with a build running alongside it.*
-- [ ] **On real hardware**, `python tools/smoke_core.py --tone` — the capture path,
+- [x] *(3.0.1, 2026-12-15: OK)* **On real hardware**, `python tools/smoke_core.py --tone` — the capture path,
       end to end.
-- [ ] **On real hardware**, `python tools/test_gui_flow.py` — record, pause, stop,
+- [x] *(3.0.1, 2026-12-15: all 25 passed)* **On real hardware**, `python tools/test_gui_flow.py` — record, pause, stop,
       library, settings.
-- [ ] Build the exe, then `python tools/check_bundle.py dist/Ascolta.exe`. It fails if a
+- [x] *(3.0.1, 2026-12-15: ALL PASS)* Build the exe, then `python tools/check_bundle.py dist/Ascolta.exe`. It fails if a
       font file of ours (anything under `ascolta/`) or the old segment font is inside, if
       there is a second PortAudio build or an ASIO build, or if libsndfile's licence text
       is missing.
-- [ ] **Run that exe** — not the source — with `--selftest`, and read the report.
+- [x] *(3.0.1, 2026-12-15: 10 of 10)* **Run that exe** — not the source — with `--selftest`, and read the report.
 - [ ] **A second Windows machine if you can get one.** Twenty clean uses on one PC
       is real evidence about that PC. Audio drivers are where Windows machines differ
       most.
-- [ ] Bump `__version__` in `ascolta/__init__.py` **and** `version_info.txt`.
-- [ ] **The plugin, if it changed:** build against the pinned SDK tag; the build's
+- [x] *(3.0.1)* Bump `__version__` in `ascolta/__init__.py` **and** `version_info.txt`.
+- [x] *(3.0.1: the plugin did not change)* **The plugin, if it changed:** build against the pinned SDK tag; the build's
       own validator run (47 tests) must pass; ship Steinberg's `LICENSE.txt` beside
       the `.vst3`.
 

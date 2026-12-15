@@ -1,4 +1,11 @@
-# Ascolta 3.0.0: release notes
+# Ascolta 3.0.1: release notes
+
+3.0.1 is the first public release. It is 3.0.0 plus the fixes from the first test wave:
+888 new tests, and 43 bugs found by them and fixed. Among them: tempo no longer locks on
+a steady tone or a held chord, and fades when the beat stops; the window no longer freezes
+while the analyser rebuilds; buffer and Catch changes in Settings take effect; a damaged
+or hand-edited settings file can no longer stop Ascolta starting or set the gain to its
+loudest; the spectrum meter reads a full-scale sine at 0 dBFS.
 
 ## What it is
 
@@ -42,14 +49,23 @@ no sound card):
 - displays and the LCD pack (`test_displays`)
 - the start-up screen (`test_splash`)
 - the bundle check's own rules (`test_check_bundle`)
+- the first test wave, 15 files (`tools/test_w1_*.py`)
 - a full build of the exe, then `tools/check_bundle.py` on it
 
 On real hardware, by hand:
 
-- `tools/test_stability.py --profile both`: not run for this release
-- `tools/smoke_core.py --tone`: not run for this release
-- `tools/test_gui_flow.py`: not run for this release
-- `Ascolta.exe --selftest` on the built exe: not run for this release
+Run on 15 Dec 2026 on one Windows 11 machine, on this release's code and exe:
+
+- `tools/test_stability.py --profile both`: all targets met. On the dance profile the
+  tempo read 127.93 BPM for a true 128, within 1 BPM on 100% of frames.
+- `tools/smoke_core.py --tone`: OK. System audio captured, a 3 s take with a pause, no
+  dropped frames, a valid 24-bit WAV.
+- `tools/test_gui_flow.py`: all 25 checks passed (record, pause, resume, stop, the
+  library, the Settings dialog, the LED readouts).
+- `Ascolta.exe --selftest` on the built exe: 10 of 10 passed.
+
+One machine is not every machine: other sound cards and other Windows versions are
+untested.
 
 A green automatic run is not evidence that capture works.
 
