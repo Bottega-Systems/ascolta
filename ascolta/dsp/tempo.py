@@ -40,6 +40,15 @@ WHITEN_FLOOR = 3e-3
 #: in that residue and reports it with full confidence.
 MIN_ONSET_PEAK = 20.0
 
+#: With no onsets to time, confidence is multiplied by this on every call (the analyser
+#: calls about twice a second), and the reading is dropped once it falls under
+#: FADE_CLEAR. From 0.9 that unlocks in about 2.5 s and clears in about 10 s.
+FADE_PER_CALL = 0.85
+FADE_CLEAR = 0.1
+
+#: A reading is locked above this confidence (with enough history).
+LOCK_CONFIDENCE = 0.45
+
 
 @dataclass
 class TempoEstimate:
@@ -172,6 +181,32 @@ class TempoAnalyzer:
     def last(self) -> TempoEstimate:
         return self._last
 
+    def _fade(self) -> TempoEstimate:
+        """No pulse in the envelope: let the standing reading die away.
+
+        Holding the last estimate unchanged would leave the readout locked, with high
+        confidence, on a tempo that stopped when the drums did, for as long as
+        pulseless material follows. Each call (about every half second) takes a
+        fraction off the confidence, which unlocks the readout within a few seconds;
+        once it is nearly gone the tracker starts afresh, so new drums are not
+        averaged with the old ones.
+        """
+        last = self._last
+        if last.bpm <= 0.0:
+            return last
+        confidence = last.confidence * FADE_PER_CALL
+        if confidence < FADE_CLEAR:
+            self.reset()
+            return self._last
+        self._last = TempoEstimate(
+            bpm=last.bpm,
+            confidence=confidence,
+            beat_phase=last.beat_phase,
+            beat_period=last.beat_period,
+            locked=last.locked and confidence > LOCK_CONFIDENCE,
+        )
+        return self._last
+
     def analyse(self, envelope: np.ndarray) -> TempoEstimate:
         minimum_frames = int(self.frame_rate * 4.0)
         if envelope.size < minimum_frames:
@@ -182,7 +217,7 @@ class TempoAnalyzer:
         smoothed = _moving_average(signal, int(self.frame_rate * 0.5) | 1)
         signal = np.maximum(signal - smoothed, 0.0)
         if signal.max() < MIN_ONSET_PEAK:
-            return self._last
+            return self._fade()
         signal /= signal.max()
 
         current = _autocorrelate(signal)
@@ -295,7 +330,7 @@ class TempoAnalyzer:
             confidence=confidence,
             beat_phase=float(phase),
             beat_period=60.0 / stable,
-            locked=confidence > 0.45 and len(self._history) >= 4,
+            locked=confidence > LOCK_CONFIDENCE and len(self._history) >= 4,
         )
         return self._last
 

@@ -387,11 +387,47 @@ def test_helpers() -> None:
           abs(t._stable_median([120.0, 121.0, 119.0, 60.0, 120.0]) - 120.0) < 1e-9)
 
 
+def test_pulse_stops() -> None:
+    """When the drums stop, the readout must let go instead of freezing."""
+    print("drums, then no pulse")
+    seconds_of_drums, seconds_of_tone = 12, 24
+    t = np.arange(RATE * seconds_of_tone) / RATE
+    tone = (0.5 * np.sin(2 * np.pi * 440.0 * t)).astype(np.float32)
+    audio = np.concatenate([click_track(120.0, seconds_of_drums), tone])
+    tracker = OnsetTracker(RATE)
+    analyzer = TempoAnalyzer(tracker.frame_rate)
+    timeline: list[tuple[float, TempoEstimate]] = []
+    for i in range((audio.size - 2048) // 512):
+        tracker.push(audio[i * 512: i * 512 + 2048])
+        if i > 400 and i % 47 == 0:  # about twice a second, as the engine calls it
+            timeline.append((i * 512 / RATE, analyzer.analyse(tracker.array())))
+    at_end_of_drums = [e for when, e in timeline if when <= seconds_of_drums][-1]
+    check("the drums lock first (120 BPM)",
+          at_end_of_drums.locked and abs(at_end_of_drums.bpm - 120.0) < 1.5,
+          f"{at_end_of_drums.bpm:.1f} BPM, confidence {at_end_of_drums.confidence:.2f}")
+    unlocked_at = next((when for when, e in timeline
+                        if when > seconds_of_drums and not e.locked), None)
+    # The 12 s envelope still holds the last drum hits for 12 s after the drums stop;
+    # from the moment the tone is all it holds, the fade takes a few seconds.
+    check("after the drums stop and a tone follows, the readout unlocks within a few "
+          "seconds of the last hit leaving the envelope",
+          unlocked_at is not None and unlocked_at <= 2 * seconds_of_drums + 4.0,
+          f"unlocked at {unlocked_at} s")
+    final = timeline[-1][1]
+    check("... and the stale tempo is not still showing at the end of the tone",
+          not final.locked and final.confidence < 0.45,
+          f"{final.bpm:.1f} BPM, confidence {final.confidence:.2f}")
+    check("a lull of nothing but a tone never produces a lock by itself",
+          unlocked_at is not None
+          and all(not e.locked for when, e in timeline if when > unlocked_at))
+
+
 def main() -> int:
     test_onsets()
     test_tempo()
     test_hold()
     test_end_to_end()
+    test_pulse_stops()
     test_helpers()
     return finish()
 
