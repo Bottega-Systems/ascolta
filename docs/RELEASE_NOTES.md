@@ -8,9 +8,9 @@ current release, 3.0.1, follow below.
 **The Ears wire.** While it listens, Ascolta publishes its analysis (the spectrum, key,
 chord, tempo and notes) through a named block of shared memory, for visualisers, lights or
 games on the same PC to read. Nothing is recorded, and nothing is sent off the computer.
-It is on by default. To switch it off, open Settings, tick **Show advanced settings**, and
-find **Other apps** on the Analysis tab. When Ascolta stops listening, the wire goes quiet
-within a second and readers see it as off.
+It is on by default. To switch it off, open Settings and find **Other apps** on the Basics
+tab. When Ascolta stops listening, the wire goes quiet within a second and readers see it
+as off.
 
 **The sound detail, and your microphone.** The wire also carries the spectrum and the last
 1,024 samples of what Ascolta hears, once per new capture block: about 47 times a second at

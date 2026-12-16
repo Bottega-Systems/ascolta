@@ -5,7 +5,7 @@ this in a terminal. One line about ten times a second: level, the three loudest 
 chord, key, tempo, whether the waveform is shared (playback and the DAW bridge yes, a
 microphone only if allowed in Settings; "withheld" marks the slow, detail-free feed from
 a microphone or line input) and notes. "off" means nothing is publishing (Ascolta closed, not
-listening, or sharing switched off in Settings > Analysis > Other apps).
+listening, or sharing switched off in Settings > Basics > Other apps).
 
 Usage: python tools/ears_listen.py [--rate 10] [--seconds 0]   (0 = until Ctrl+C)
 """

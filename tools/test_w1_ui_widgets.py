@@ -427,6 +427,41 @@ def test_settings_dialog() -> None:
           settings.audio.block_size == 128 and settings.analysis.fft_size == 16384,
           f"block_size={settings.audio.block_size} fft_size={settings.analysis.fft_size}")
 
+    # "Other apps" lives on Basics (tab 0, always shown), not on the Analysis tab.
+    settings.analysis.share_ears, settings.analysis.share_mic_wave = True, False
+    sharing = dialog()
+    basics_page = sharing.tabs.widget(0)
+    check("[Other apps] the sharing boxes are on the Basics tab",
+          basics_page.isAncestorOf(sharing.share_ears)
+          and basics_page.isAncestorOf(sharing.share_mic_wave)
+          and not sharing.tabs.widget(2).isAncestorOf(sharing.share_ears))
+    check("[Other apps] they open showing the saved answers, detail box live while sharing is on",
+          sharing.share_ears.isChecked() and not sharing.share_mic_wave.isChecked()
+          and sharing.share_mic_wave.isEnabled())
+    sharing.share_ears.setChecked(False)
+    check("[Other apps] unticking sharing greys the detail box",
+          not sharing.share_mic_wave.isEnabled())
+    # Save two DIFFERENT answers each time, so a swap of the two fields is caught.
+    sharing.share_ears.setChecked(True)
+    sharing.share_mic_wave.setChecked(False)
+    sharing._save()
+    check("[Other apps] Save writes sharing=on, detail=off to the right fields",
+          settings.analysis.share_ears is True and settings.analysis.share_mic_wave is False,
+          f"{settings.analysis.share_ears}/{settings.analysis.share_mic_wave}")
+    sharing2 = dialog()
+    sharing2.share_ears.setChecked(False)
+    sharing2.share_mic_wave.setChecked(True)  # works even though the box is greyed
+    sharing2._save()
+    check("[Other apps] and sharing=off, detail=on lands the other way round",
+          settings.analysis.share_ears is False and settings.analysis.share_mic_wave is True,
+          f"{settings.analysis.share_ears}/{settings.analysis.share_mic_wave}")
+    sharing3 = dialog()  # sharing was just saved off
+    check("[Other apps] with sharing saved off, the dialog opens with the detail box greyed",
+          not sharing3.share_ears.isChecked() and not sharing3.share_mic_wave.isEnabled())
+    sharing.deleteLater()
+    sharing2.deleteLater()
+    sharing3.deleteLater()
+
     restore = dialog()
     answers[0] = QMessageBox.No
     restore._restore()

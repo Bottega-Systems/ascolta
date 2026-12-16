@@ -293,8 +293,7 @@ default block of 1,024 samples at 48 kHz, more with smaller blocks). It goes thr
 named block of shared memory, `AscoltaEars`, in a fixed format called the **Ears wire**;
 the layout is written out at the top of
 [`ascolta/core/ears_wire.py`](ascolta/core/ears_wire.py). Nothing is recorded or sent off
-the computer. Switch it off under **Settings > Analysis > Other apps** (shown with the
-advanced settings).
+the computer. Switch it off under **Settings > Basics > Other apps**.
 
 Full detail (the spectrum and the samples) is shared for your PC's own playback and a DAW
 channel (a microphone you route through either of them included). From a microphone or
