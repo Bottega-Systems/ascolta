@@ -27,9 +27,22 @@ class AnalysisRing:
     the region it copied has not been overwritten mid-copy (a "tear"). With one writer
     and one reader this needs no locks, so the audio callback never blocks on the DSP
     thread.
+
+    Contract:
+        model:          stream, every sample ever passed to write(), in order
+        convention:     capacity >= 1; for every i in [max(0, written - capacity), written):
+                        _buffer[i % capacity] is stream[i] as float32 (NaN included)
+        correspondence: the ring stands for stream[max(0, written - capacity) : written]
+        The clauses on each method describe a call that no other call overlaps. A torn
+        read is concurrency: it stays with the threaded tests.
     """
 
     def __init__(self, capacity: int) -> None:
+        """Contract:
+        requires capacity >= 1 (capacity 0 divides by zero on the first write; the
+                 engine passes seconds x rate)
+        ensures  stream is empty, written == 0, _buffer is all zeros, sample_rate == 48000.0
+        """
         self._capacity = int(capacity)
         self._buffer = np.zeros(self._capacity, dtype=np.float32)
         self._written = 0  # total samples ever written; int ops are atomic under the GIL
@@ -44,11 +57,25 @@ class AnalysisRing:
         return self._written
 
     def reset(self) -> None:
+        """Forget everything written.
+
+        Contract:
+            requires no write or read runs at the same time
+            updates  _buffer, written
+            ensures  stream is empty, written == 0, _buffer is all zeros
+        """
         self._buffer[:] = 0.0
         self._written = 0
 
     def write(self, samples: np.ndarray) -> None:
-        """Append mono samples. Called from the audio thread; must not allocate."""
+        """Append mono samples. Called from the audio thread; must not allocate.
+
+        Contract:
+            requires samples is 1-D (other dtypes are cast to float32 on store)
+            updates  _buffer, written
+            ensures  stream = #stream + samples and the convention holds; an empty
+                     samples changes nothing
+        """
         n = samples.shape[0]
         if n == 0:
             return
@@ -81,6 +108,19 @@ class AnalysisRing:
         Returns None if that range has already been overwritten or has not been written
         yet. Used to walk the stream in fixed hops for onset detection, where frames
         must be contiguous rather than merely recent.
+
+        Contract:
+            requires start >= 0 (a negative start on a ring that has not yet filled
+                     returns unwritten zeros mixed with real samples, not None);
+                     out is None or a 1-D float32 array
+            updates  out, whenever the range is not refused up front
+            ensures  None if count <= 0 or count > capacity, if start + count > written
+                     or if start < written - capacity; otherwise
+                     stream[start : start + count] as float32, in out itself when
+                     out.shape[0] == count and in a new array when it is not
+
+        Outside the contract: a writer running at the same time can make this return None
+        (a torn read); tools/test_w1_core_ringbuffer.py checks that with threads.
         """
         count = int(count)
         start = int(start)
@@ -112,6 +152,17 @@ class AnalysisRing:
         """Return the most recent `count` samples, or None if not enough data yet.
 
         Pass `out` to reuse a caller-owned buffer and avoid an allocation per frame.
+
+        Contract:
+            requires 0 <= count <= capacity (count > capacity raises ValueError; a
+                     negative count fails inside numpy), out is None or a 1-D float32 array
+            updates  out, whenever written >= count
+            ensures  None if written < count, otherwise stream[written - count : written],
+                     in out itself when out.shape[0] == count and in a new array when
+                     it is not
+
+        Outside the contract: a writer running at the same time can make this return None
+        (a torn read); tools/test_w1_core_ringbuffer.py checks that with threads.
         """
         count = int(count)
         if count > self._capacity:
@@ -147,6 +198,17 @@ class HistoryRing:
     the first seconds of a recording. The capture thread writes every block into it
     whether or not anything is recording; the writer thread reads a range out of it
     once, when a Catch starts.
+
+    Contract:
+        model:          stream, every frame (one row of `channels` samples) accepted by
+                        write(), in order
+        convention:     capacity >= 1 and channels >= 1 (the constructor clamps both with
+                        max(1, ...)); for every i in [max(0, written - capacity), written):
+                        _buffer[i % capacity] is stream[i] as float32 (NaN included)
+        correspondence: the ring stands for stream[max(0, written - capacity) : written],
+                        every channel
+        The clauses on each method describe a call that no other call overlaps. A torn
+        read is concurrency: it stays with the threaded tests.
     """
 
     def __init__(self, frames: int, channels: int) -> None:
@@ -168,7 +230,16 @@ class HistoryRing:
         return self._written
 
     def write(self, block: np.ndarray) -> None:
-        """Append frames. Called from the audio thread: copies, never allocates."""
+        """Append frames. Called from the audio thread: copies, never allocates.
+
+        Contract:
+            requires block is 1-D (one channel) or 2-D (frames x channels)
+            updates  _buffer, written
+            ensures  a block with no frames, or whose channel count is not `channels`, is
+                     ignored without an error (nothing changes, so a wrong-width block is
+                     lost silently); otherwise stream = #stream + block (cast to float32)
+                     and the convention holds
+        """
         if block.ndim == 1:
             block = block.reshape(-1, 1)
         n = block.shape[0]
@@ -196,7 +267,19 @@ class HistoryRing:
 
     def read_range(self, start: int, count: int) -> np.ndarray | None:
         """Copy frames [start, start + count). None if any of it is gone or not yet
-        written, or if it was overwritten while being copied."""
+        written, or if it was overwritten while being copied.
+
+        Contract:
+            requires start >= 0 (a negative start on a ring that has not yet filled
+                     returns unwritten zeros mixed with real frames, not None)
+            ensures  an empty (0, channels) float32 array if count <= 0; None if
+                     count > capacity, if start + count > written or if
+                     start < written - capacity; otherwise a new (count, channels)
+                     float32 array equal to stream[start : start + count]
+
+        Outside the contract: a writer running at the same time can make this return None
+        (a torn read); tools/test_w1_core_ringbuffer.py checks that with threads.
+        """
         start, count = int(start), int(count)
         if count <= 0:
             return np.zeros((0, self._channels), dtype=np.float32)
@@ -220,7 +303,19 @@ class HistoryRing:
 
 
 class BlockQueue:
-    """Bounded FIFO of audio blocks with drop accounting."""
+    """Bounded FIFO of audio blocks with drop accounting.
+
+    Contract:
+        model:          pending, the blocks accepted and not yet taken, oldest first;
+                        dropped_blocks and dropped_frames, what put() refused since the
+                        last reset
+        convention:     dropped_blocks >= 0 and dropped_frames >= 0; when max_blocks >= 1,
+                        len(pending) <= max_blocks (max_blocks <= 0 makes the queue
+                        unbounded, so it never drops)
+        correspondence: depth == len(pending) while no other thread is putting or taking
+        Every put() either appends its block to pending or adds one block and
+        block.shape[0] frames to the drop counts; nothing else changes the counts.
+    """
 
     def __init__(self, max_blocks: int = 256) -> None:
         self._queue: queue.Queue[np.ndarray] = queue.Queue(maxsize=max_blocks)
@@ -241,6 +336,14 @@ class BlockQueue:
         return self._queue.qsize()
 
     def reset(self) -> None:
+        """Empty the queue and zero the drop counts.
+
+        Contract:
+            requires no put() runs at the same time (the drain and the zeroing are
+                     two steps)
+            updates  pending, dropped_blocks, dropped_frames
+            ensures  pending is empty, dropped_blocks == 0, dropped_frames == 0
+        """
         while True:
             try:
                 self._queue.get_nowait()
@@ -251,7 +354,16 @@ class BlockQueue:
             self._dropped_frames = 0
 
     def put(self, block: np.ndarray) -> bool:
-        """Enqueue a block. Returns False if it had to be dropped."""
+        """Enqueue a block. Returns False if it had to be dropped.
+
+        Contract:
+            requires block has at least one dimension (a 0-d array raises IndexError,
+                     and only when the block has to be dropped)
+            updates  pending, dropped_blocks, dropped_frames
+            ensures  if there is room: True, and block is the newest of pending;
+                     otherwise: False, pending unchanged, dropped_blocks == #dropped_blocks + 1
+                     and dropped_frames == #dropped_frames + block.shape[0]
+        """
         try:
             self._queue.put_nowait(block)
             return True

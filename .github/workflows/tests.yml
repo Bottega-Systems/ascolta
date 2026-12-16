@@ -92,6 +92,19 @@ jobs:
           exit $failed
         env: { QT_QPA_PLATFORM: offscreen, ASCOLTA_NO_TOUR: "1" }
 
+      # One test per module that states contracts in its docstrings (docs/CONTRACTS.md).
+      # A loop, as above, so a new tools/test_contract_*.py file is picked up on its own.
+      - name: Contract tests
+        shell: bash
+        run: |
+          failed=0
+          for f in tools/test_contract_*.py; do
+            echo "=== $f"
+            python "$f" || { echo "FAILED: $f"; failed=1; }
+          done
+          exit $failed
+        env: { QT_QPA_PLATFORM: offscreen, ASCOLTA_NO_TOUR: "1" }
+
       - name: The bundle check's own rules
         run: python tools/test_check_bundle.py
 
