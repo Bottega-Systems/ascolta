@@ -240,6 +240,7 @@ def test_monitoring() -> None:
     check("catch_available counts what has been captured so far",
           abs(engine.catch_available() - 4 * 1024 / RATE) < 1e-9)
     engine._history._written = 10_000_000  # as if it had been running for minutes
+    engine._history._reach = 10_000_000  # the ring's convention: equal between calls
     check("... and tops out at the history less its margin",
           abs(engine.catch_available() - (2_000_000 - 15 * RATE) / RATE) < 1e-9,
           f"{engine.catch_available():.2f} s")

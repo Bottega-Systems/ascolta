@@ -99,6 +99,8 @@ def test_analysis_ring() -> None:
     ring.reset()
     check("reset() empties the ring",
           ring.total_written == 0 and ring.latest(1) is None)
+    check("reset() puts the tear guard's reach back to zero too", ring._reach == 0,
+          f"_reach {ring._reach}")
 
 
 def test_analysis_ring_ranges() -> None:
@@ -154,6 +156,142 @@ def test_analysis_ring_tear() -> None:
     thread.join(2.0)
     check("a read is never a mixture of two moments (ramp stays a ramp)",
           reads > 50 and bad == 0, f"{bad} torn of {reads} reads")
+
+
+def _wrapped_ramp(start: int, count: int) -> np.ndarray:
+    """stream[i] == i % 65536, exact in float32 however long a test runs."""
+    return (np.arange(start, start + count) % 65536).astype(np.float32)
+
+
+def _stereo(start: int, count: int) -> np.ndarray:
+    r = _wrapped_ramp(start, count)
+    return np.stack([r, -r], axis=1)
+
+
+def _hammer(ring, block_size: int, make_block, read, seconds: float = 1.0) -> tuple[int, int, int]:
+    """Write a counting ramp from a thread while this thread reads. Returns
+    (reads, torn, refused). A refused read (None) is the guard working. A torn read is
+    one whose ramp has a step that is neither +1 nor the wrap, or whose lap is wrong
+    (a clean ramp of the wrong moment), or whose channel 1 is not -channel 0.
+
+    `read(ring)` returns None (refused) or (got, first, last): the array, and the lowest
+    and highest absolute index its first sample may have, so a lap error is caught too.
+    The run lasts `seconds`, longer (up to 6 s) only until 50 reads have been checked, so
+    a slow CI runner does not fail the bar for being slow."""
+    stop = threading.Event()
+    counter = {"n": 0}
+
+    def writer() -> None:
+        while not stop.is_set():
+            n = counter["n"]
+            ring.write(make_block(n, block_size))
+            counter["n"] = n + block_size
+
+    thread = threading.Thread(target=writer, daemon=True)
+    thread.start()
+    reads = torn = refused = 0
+    try:
+        started = time.monotonic()
+        while True:
+            elapsed = time.monotonic() - started
+            if elapsed > 6.0 or (elapsed > seconds and reads > 50):
+                break
+            result = read(ring)
+            if result is None:
+                refused += 1
+                continue
+            got, first, last = result
+            reads += 1
+            lead = got if got.ndim == 1 else got[:, 0]
+            steps = np.diff(lead)
+            bad = not np.all((steps == 1.0) | (steps == -65535.0))
+            # Which lap: lead[0] must be some index in [first, last], mod 65536.
+            offset = (int(lead[0]) - first) % 65536
+            bad = bad or first + offset > last
+            if got.ndim == 2:
+                bad = bad or not np.array_equal(got[:, 1], -lead)
+            torn += bad
+    finally:
+        stop.set()
+        thread.join(2.0)
+    return reads, torn, refused
+
+
+def _oldest_range_reader(count: int):
+    """Read the OLDEST range still in the ring: the one the writer is about to overwrite."""
+    def read(ring):
+        start = max(0, ring.total_written - ring.capacity)
+        got = ring.read_range(start, count)
+        return None if got is None else (got, start, start)
+    return read
+
+
+def _latest_reader(count: int):
+    def read(ring):
+        before = ring.total_written
+        got = ring.latest(count)
+        after = ring.total_written
+        # latest() starts at (written - count) for some written in [before, after].
+        return None if got is None else (got, before - count, after - count)
+    return read
+
+
+def test_read_range_tear() -> None:
+    # read_range has the same lapped-mid-copy guard as latest(), and is what onset
+    # detection reads. Blocks over ~500 elements matter (256 stereo frames is 512): NumPy
+    # drops the GIL inside a copy that long, so the writer's copy can be half done while
+    # a reader runs its check.
+    print("read_range() and latest() under a writer thread")
+    for label, ring, size, make, reader in (
+        ("AnalysisRing.read_range(), block 256", AnalysisRing(4096), 256, _wrapped_ramp,
+         _oldest_range_reader(1024)),
+        ("AnalysisRing.read_range(), block 600, capacity 4000 (split path)", AnalysisRing(4000),
+         600, _wrapped_ramp, _oldest_range_reader(1024)),
+        ("HistoryRing.read_range(), block 256", HistoryRing(4096, 2), 256, _stereo,
+         _oldest_range_reader(1024)),
+        ("HistoryRing.read_range(), block 600, capacity 4000 (split path)", HistoryRing(4000, 2),
+         600, _stereo, _oldest_range_reader(1024)),
+        ("AnalysisRing.latest(capacity - 512)", AnalysisRing(16384), 1024, _wrapped_ramp,
+         _latest_reader(16384 - 512)),
+        ("AnalysisRing.latest(capacity)", AnalysisRing(16384), 1024, _wrapped_ramp,
+         _latest_reader(16384)),
+    ):
+        reads, torn, refused = _hammer(ring, size, make, reader)
+        check(f"{label} never returns a torn range",
+              reads > 50 and torn == 0, f"{torn} torn of {reads} reads, {refused} refused")
+
+
+class _ReachSpy:
+    """Stands in for a ring's buffer and records `_reach` at every copy into it."""
+
+    def __init__(self, ring) -> None:
+        self.ring = ring
+        self.seen: list[int] = []
+
+    def __setitem__(self, key, value) -> None:
+        self.seen.append(getattr(self.ring, "_reach", -1))
+
+
+def test_reach_set_before_copy() -> None:
+    # No threads: the order of the two statements is what makes the tear guard work. If
+    # `_reach` were set after the copy, a reader whose copy overlapped the write would see
+    # the old value and accept a torn range. So at EVERY copy into the buffer `_reach`
+    # must already equal the end of the block being written.
+    print("write() sets _reach before it copies")
+    for name, make_ring, make_block in (
+        ("AnalysisRing", lambda: AnalysisRing(16), lambda k: np.zeros(k, np.float32)),
+        ("HistoryRing", lambda: HistoryRing(16, 2), lambda k: np.zeros((k, 2), np.float32)),
+    ):
+        for path, n in (("straight", 5), ("wrapping", 12), ("over-long", 40)):
+            ring = make_ring()
+            ring.write(make_block(5))  # so "wrapping" starts mid-ring
+            spy = _ReachSpy(ring)
+            ring._buffer = spy
+            ring.write(make_block(n))
+            check(f"{name} {path} write: _reach is already {5 + n} at each copy",
+                  len(spy.seen) >= 1 and all(v == 5 + n for v in spy.seen), f"saw {spy.seen}")
+            check(f"{name} {path} write: _reach equals written afterwards",
+                  getattr(ring, "_reach", -1) == ring.total_written == 5 + n)
 
 
 def test_history_ring() -> None:
@@ -272,6 +410,8 @@ def main() -> int:
     test_analysis_ring()
     test_analysis_ring_ranges()
     test_analysis_ring_tear()
+    test_read_range_tear()
+    test_reach_set_before_copy()
     test_history_ring()
     test_publish_after_data()
     test_block_queue()
