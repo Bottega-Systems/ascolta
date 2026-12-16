@@ -58,14 +58,18 @@ def convention_holds(ring, stream: np.ndarray) -> bool:
     cap, written = ring.capacity, ring.total_written
     if cap < 1 or written != stream.shape[0]:
         return False
+    if not 0 <= getattr(ring, "_forgotten", 0) <= written:
+        return False
     idx = np.arange(max(0, written - cap), written)
     return same(ring._buffer[idx % cap], stream[idx])
 
 
-def want_range(stream: np.ndarray, cap: int, start: int, count: int):
+def want_range(stream: np.ndarray, cap: int, start: int, count: int, forgotten: int = 0):
     """The ensures of read_range, for start >= 0, on a ring nothing else touches."""
     written = stream.shape[0]
     if count <= 0 or count > cap or start + count > written or start < written - cap:
+        return None
+    if start < forgotten:
         return None
     return stream[start:start + count]
 
@@ -79,6 +83,7 @@ def test_analysis_ring() -> None:
             cap = int(rng.integers(1, 64))
             ring = AnalysisRing(cap)
             stream = np.zeros(0, dtype=np.float32)
+            forgotten = 0
             tag = f"seed {seed} case {case} cap {cap}"
             for _ in range(int(rng.integers(1, 12))):
                 n = block_len(rng, cap)
@@ -89,20 +94,29 @@ def test_analysis_ring() -> None:
                     bad.append(f"{tag}: convention broken after a {n}-sample write")
                     break
                 written = stream.shape[0]
+                if rng.random() < 0.25:
+                    kept = ring._buffer.copy()
+                    ring.forget()
+                    forgotten = written
+                    if (ring._forgotten != written or not convention_holds(ring, stream)
+                            or not same(ring._buffer, kept)):
+                        bad.append(f"{tag}: forget() broke its ensures")
+                        break
                 count = int(rng.integers(0, cap + 1))  # requires 0 <= count <= capacity
                 got = ring.latest(count)
-                want = None if written < count else stream[written - count:]
+                want = None if written - forgotten < count else stream[written - count:]
                 if not ((got is None and want is None) or same(got, want)):
                     bad.append(f"{tag}: latest({count}) broke its ensures")
                     break
                 start = int(rng.integers(0, written + 4))  # requires start >= 0
                 count = int(rng.integers(-1, cap + 3))
                 got = ring.read_range(start, count)
-                want = want_range(stream, cap, start, count)
+                want = want_range(stream, cap, start, count, forgotten)
                 if not ((got is None and want is None) or same(got, want)):
                     bad.append(f"{tag}: read_range({start}, {count}) broke its ensures")
                     break
-    check("convention holds after every write; latest() and read_range() give their ensures",
+    check("convention holds after every write and every forget(); latest() and read_range() "
+          "give their ensures",
           not bad, bad[0] if bad else f"{len(SEEDS)} seeds x {CASES} cases")
 
     ring = AnalysisRing(8)
@@ -124,9 +138,11 @@ def test_analysis_ring() -> None:
     got = ring.latest(4, small)
     check("latest() with an out of the wrong size returns a new array",
           got is not small and got.shape == (4,))
+    ring.forget()
     ring.reset()
-    check("reset() empties the stream, the counter and the buffer",
-          ring.total_written == 0 and not ring._buffer.any() and ring.latest(1) is None)
+    check("reset() empties the stream, the counter and the buffer, and forgets nothing",
+          ring.total_written == 0 and not ring._buffer.any() and ring.latest(1) is None
+          and ring._forgotten == 0)
 
     ring = AnalysisRing(1)
     ring.write(np.array([1.0, 2.0, 3.0], dtype=np.float32))

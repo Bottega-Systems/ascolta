@@ -1224,7 +1224,7 @@ def test_switch_leaves_no_spectrum_residue() -> None:
         for _ in range(60):  # the microphone: 3 kHz, box unticked
             ring.write(_tone_block(3000, position)); position += 1024
             engine._tick(); engine._share()
-        ring.reset()
+        ring.forget()
         ring.set_source(SOURCE_LOOPBACK)  # what CaptureEngine does on a switch
         worst = 0.0
         full = 0

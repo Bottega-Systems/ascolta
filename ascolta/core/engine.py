@@ -337,7 +337,11 @@ class CaptureEngine:
                 latency=stream.latency,
             )
             self._opened_with = (block_size, bool(exclusive), keep)
-            self.analysis_ring.reset()
+            # The new stream's thread is already writing the ring and the analysis thread
+            # is reading it, so the old source's audio is put out of reach with forget(),
+            # which is safe beside both; reset() is not. The old stream has stopped, so
+            # whatever is readable once the stamp below is set is the new source's alone.
+            self.analysis_ring.forget()
             self.analysis_ring.sample_rate = float(stream.actual_sample_rate)
             self.analysis_ring.set_source(_source_kind(device))
             channels_now = max(1, int(stream.actual_channels))

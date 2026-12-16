@@ -18,6 +18,7 @@ import numpy as np
 
 import logging
 import tempfile
+import threading
 import time
 
 import soundfile as sf
@@ -553,6 +554,170 @@ def test_stream_loss(tmp: Path) -> None:
           len(kept) == 256 and kept[-1].message == "299" and full.poll_events() == [])
 
 
+class ThreadedStream(FakeStream):
+    """A stream with a capture thread of its own, as every real backend has: start()
+    begins calling on_block, and stop() returns only once the last call is over. Every
+    sample is non-zero and carries the device's sign (the microphone positive, the
+    speakers negative), so a reader can tell whose audio it was handed, and a zero can
+    only be something the stream never held."""
+
+    def __init__(self, config: StreamConfig, log: list) -> None:
+        super().__init__(config, log)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self) -> None:
+        sign = np.float32(-1.0 if self.config.device.is_loopback else 1.0)
+        n = 0
+        while not self._stop.is_set():
+            ramp = (np.arange(n, n + 1024) % 1000 + 1).astype(np.float32) / np.float32(2000)
+            self.config.on_block((sign * ramp).reshape(-1, self.channels))
+            n += 1024
+            time.sleep(0)  # let the other threads in on a machine with one core
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(5.0)
+
+
+class ThreadedBackend(FakeBackend):
+    def open(self, config: StreamConfig) -> CaptureStream:
+        stream = ThreadedStream(config, self.log)
+        self.streams.append(stream)
+        return stream
+
+
+def test_switch_under_threads() -> None:
+    # Switching source while the capture thread writes the analysis ring and an analysis
+    # thread reads it. Three things a reader must never meet:
+    #   - the ring's sample counter going backwards (the analyser keeps a position in it),
+    #   - a zero, which no stream here ever wrote (a wiped or half-wiped buffer handed
+    #     back as audio),
+    #   - the last source's audio while the ring is stamped with the new source (the
+    #     stamp is what decides whether sound detail may be shared).
+    print("switching source while the ring is written and read")
+    backend = ThreadedBackend()
+    engine = CaptureEngine(DeviceRegistry([backend]))
+    engine.guard_default_loopback = False  # keep the samples exactly as the stream made them
+    ring = engine.analysis_ring
+    sign_of = {"input": 1.0, "loopback": -1.0}
+    stop = threading.Event()
+    seen = {"reads": 0, "backwards": 0, "zeros": 0, "stale": 0, "errors": 0, "stamped": 0}
+
+    def reader() -> None:
+        last = 0
+        while not stop.is_set():
+            try:
+                written = ring.total_written
+                if written < last:
+                    seen["backwards"] += 1
+                last = written
+                stamp = ring.source
+                windows = (ring.latest(2048), ring.read_range(max(0, written - 8192), 2048))
+                steady = ring.source is stamp and stamp[1] in sign_of
+                for got in windows:
+                    if got is None:
+                        continue
+                    seen["reads"] += 1
+                    if not got.all():
+                        seen["zeros"] += 1
+                    if steady:
+                        seen["stamped"] += 1
+                        if not np.all(got * sign_of[stamp[1]] > 0):
+                            seen["stale"] += 1
+            except Exception:
+                seen["errors"] += 1
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-5)  # hand the threads over often, so the race is met
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    switches = 0
+    try:
+        started = time.monotonic()
+        # Usually done in under 2 s; a slow or single-core runner gets up to 20 s, so the
+        # check below fails for a bug and not for a slow machine.
+        while time.monotonic() - started < 20.0 and (
+            switches < 60 or seen["stamped"] < 50
+        ):
+            device = SPEAKERS if switches % 2 else MIC
+            if not engine.start_monitoring(device, RATE, 1):
+                break
+            switches += 1
+            time.sleep(0.02)
+    finally:
+        stop.set()
+        thread.join(5.0)
+        sys.setswitchinterval(interval)
+        engine.close()
+    detail = (f"{switches} switches, {seen['reads']} reads ({seen['stamped']} under a "
+              f"steady stamp): {seen['backwards']} backwards, {seen['zeros']} with zeros, "
+              f"{seen['stale']} stale, {seen['errors']} errors")
+    check("the test met the race: 10 switches or more, and reads under a steady stamp",
+          switches >= 10 and seen["stamped"] >= 50, detail)
+    check("the ring's sample counter never goes backwards across a switch",
+          seen["backwards"] == 0, detail)
+    check("no read hands back a zero the stream never wrote", seen["zeros"] == 0, detail)
+    check("no read under the new source's stamp holds the last source's audio",
+          seen["stale"] == 0, detail)
+    check("no read raises", seen["errors"] == 0, detail)
+
+
+def test_forget_before_stamp() -> None:
+    # The order the threaded test above can only catch sometimes: on every switch the
+    # engine must forget the old audio after the new stream has started (so nothing the
+    # old stream wrote is left in reach) and before the ring gets the new source's stamp
+    # (so no reader can pair the new stamp with the old audio, which is what keeps a
+    # microphone's detail off the Ears wire).
+    print("forget() comes between the stream starting and the new stamp")
+    backend = FakeBackend()
+    engine = CaptureEngine(DeviceRegistry([backend]))
+    ring = engine.analysis_ring
+    calls: list[str] = []
+    real_forget, real_set_source = ring.forget, ring.set_source
+
+    def forget() -> None:
+        calls.append("forget")
+        real_forget()
+
+    def set_source(kind: str) -> None:
+        calls.append(f"stamp:{kind}")
+        real_set_source(kind)
+
+    ring.forget, ring.set_source = forget, set_source
+    real_open = backend.open
+
+    def open_and_note(config: StreamConfig) -> CaptureStream:
+        stream = real_open(config)
+        real_start = stream.start
+
+        def start() -> None:
+            calls.append("start")
+            real_start()
+
+        stream.start = start
+        return stream
+
+    backend.open = open_and_note
+    orders = []
+    try:
+        for device in (MIC, SPEAKERS, MIC):
+            calls.clear()
+            ok = engine.start_monitoring(device, RATE, 1)
+            named = [c for c in calls if c != "stamp:"]
+            orders.append((ok, named))
+    finally:
+        engine.close()
+    good = all(ok and named[-3:] == ["start", "forget", named[-1]]
+               and named[-1].startswith("stamp:") and named.count("forget") == 1
+               for ok, named in orders)
+    check("each switch: the stream starts, then forget(), then the new stamp", good,
+          str(orders))
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ascolta-w1-") as folder:
         tmp = Path(folder)
@@ -562,6 +727,8 @@ def main() -> int:
         test_recording(tmp)
         test_catch(tmp)
         test_stream_loss(tmp)
+        test_switch_under_threads()
+        test_forget_before_stamp()
     return finish()
 
 
