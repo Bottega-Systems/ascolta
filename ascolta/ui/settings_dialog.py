@@ -571,6 +571,26 @@ class SettingsDialog(QDialog):
             "is the range the bars spread across (the FULL, MUSIC, BASS, MID and HIGH "
             "buttons set it too); the detectors always hear the whole spectrum."))
         layout.addWidget(window)
+
+        sharing = Section("Other apps", pal)
+        self.share_ears = QCheckBox("Share analysis with other apps (Ears wire)")
+        self.share_ears.setChecked(analysis.share_ears)
+        sharing.body.addWidget(self.share_ears)
+        self.share_mic_wave = QCheckBox("Share sound detail from microphones and line inputs")
+        self.share_mic_wave.setChecked(analysis.share_mic_wave)
+        sharing.body.addWidget(self.share_mic_wave)
+        self.share_mic_wave.setEnabled(self.share_ears.isChecked())
+        self.share_ears.toggled.connect(self.share_mic_wave.setEnabled)
+        sharing.body.addWidget(self._help(
+            "Visualisers and other programs on this computer can read the spectrum, "
+            "key, chord, tempo, notes and waveform of what your PC plays or a DAW "
+            "channel sends, including a microphone you route through either. From a "
+            "microphone or line input that Ascolta opens directly, with the box "
+            "unticked, other programs get the key, chord, tempo, notes, a 12-note pitch "
+            "summary and level a few times a second, and no spectrum or waveform. Ticked means full detail, "
+            "which could be turned back into recognisable sound. Nothing is sent off "
+            "this computer."))
+        layout.addWidget(sharing)
         layout.addStretch(1)
         return page
 
@@ -890,6 +910,8 @@ class SettingsDialog(QDialog):
         analysis.chord_sensitivity = self.sensitivity.value() / 100.0
         analysis.tempo_min = int(self.tempo_min.value())
         analysis.tempo_max = max(int(self.tempo_max.value()), analysis.tempo_min + 20)
+        analysis.share_ears = self.share_ears.isChecked()
+        analysis.share_mic_wave = self.share_mic_wave.isChecked()
 
         library = self.settings.library
         library.output_directory = self.folder.text().strip()

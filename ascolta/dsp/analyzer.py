@@ -15,13 +15,15 @@ that is swapped in atomically.
 
 from __future__ import annotations
 
+import dataclasses
 import threading
 import time
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from ..core.ringbuffer import AnalysisRing
+from ..core import ears_wire
+from ..core.ringbuffer import SOURCE_BRIDGE, SOURCE_INPUT, SOURCE_LOOPBACK, AnalysisRing
 from ..logging_setup import get_logger
 from .chords import ChordDetector, ChordEstimate
 from .cqt import ConstantQ, build_chroma_matrix, estimate_tuning
@@ -35,6 +37,19 @@ log = get_logger("analyzer")
 
 #: Below this RMS the input is treated as silence and detectors are allowed to idle.
 SILENCE_RMS = 2.5e-4
+
+#: Samples kept on each snapshot for the Ears wire's oscilloscope window.
+WAVE_SAMPLES = 1024
+
+#: How often to try again to open the Ears block after it could not be opened.
+EARS_RETRY_SECONDS = 5.0
+#: Withheld-detail snapshots go on the wire at most this often (4 a second), so neither
+#: the level nor the note strengths can carry a speech-rate envelope.
+EARS_WITHHELD_SECONDS = 0.25
+#: No new audio for this long: the capture is stopped. Let go of the block.
+EARS_STALL_SECONDS = 1.5
+
+_NO_WAVE = np.zeros(0, dtype=np.float32)
 
 
 @dataclass(frozen=True)
@@ -64,6 +79,20 @@ class AnalysisSnapshot:
     #: True while `scope` is the previous frame, kept on show because the kernel for
     #: the one now wanted (FINE switched on, say) is still being built.
     scope_building: bool = False
+
+    #: The last WAVE_SAMPLES mono samples this snapshot was analysed from (after the
+    #: preamp), oldest first, for the Ears wire's oscilloscope window. Empty unless
+    #: sharing is on and the source may share raw samples (see `wave_allowed`).
+    wave: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.float32))
+    #: This snapshot came from a source whose detail may not go on the Ears wire (a
+    #: microphone or line input with the box unticked, or a source mid-switch). The wire
+    #: carries it with every per-band field and the wave zeroed, at a few a second.
+    detail_withheld: bool = False
+    #: The ring's source stamp this snapshot was analysed under (a tuple, compared by
+    #: identity: the capture engine restamps the ring on every switch). The publisher
+    #: checks it again just before the wire, so consent withdrawn or a source changed
+    #: since the tick cannot let full detail out.
+    source_stamp: object = None
 
 
 class AnalysisEngine(threading.Thread):
@@ -136,10 +165,42 @@ class AnalysisEngine(threading.Thread):
         self._last_scope = 0.0
         self._cost_ms = 0.0
 
+        #: Share each snapshot with other apps on the Ears wire (ascolta.core.ears_wire).
+        #: Set by the UI from settings; the block itself is opened, written and closed
+        #: on this thread only, so the UI never touches it.
+        self.ears_enabled = False
+        #: Share full detail (spectrum and raw samples) from a microphone or line input
+        #: too. Off by default: those sources then publish key, chord, tempo, notes and
+        #: level a few times a second, and no spectrum or wave.
+        self.ears_share_mic_wave = False
+        self.ears_name = ears_wire.BLOCK_NAME
+        self._ears: ears_wire.EarsPublisher | None = None
+        self._ears_published: AnalysisSnapshot | None = None
+        #: ring.total_written at the last publish: no new audio, no new publish.
+        self._ears_written = -1
+        #: The last total_written seen, and when it last changed (monotonic seconds).
+        self._ears_seen = -1
+        self._ears_moved = 0.0
+        self._ears_last_publish = 0.0
+        self._spectrum_source: object = None
+        self._ears_next_try = 0.0
+        #: What has been logged already, so a persistent problem is logged once.
+        self._ears_logged: set[str] = set()
+
     # ------------------------------------------------------------------ public
 
     def latest(self) -> AnalysisSnapshot:
         return self._snapshot
+
+    def wave_allowed(self, source_kind: str) -> bool:
+        """Whether raw samples from this kind of source may go on the Ears wire.
+
+        The PC's own playback and a DAW channel, yes; a microphone or line input only
+        when the user has said so; an unknown source (mid-switch) never.
+        """
+        if source_kind in (SOURCE_LOOPBACK, SOURCE_BRIDGE):
+            return True
+        return source_kind == SOURCE_INPUT and bool(self.ears_share_mic_wave)
 
     def scope_window_seconds(self, sample_rate: int, fine: bool) -> float:
         """Length of the scope's analysis window at this rate, as the scope will use it."""
@@ -313,14 +374,114 @@ class AnalysisEngine(threading.Thread):
     def run(self) -> None:
         self._running.set()
         log.info("Analysis thread started")
-        while self._running.is_set():
-            try:
-                self._tick()
-            except Exception:
-                log.exception("Analysis frame failed")
-                time.sleep(0.2)
-            time.sleep(0.004)
+        try:
+            while self._running.is_set():
+                try:
+                    self._tick()
+                except Exception:
+                    log.exception("Analysis frame failed")
+                    time.sleep(0.2)
+                self._share()
+                time.sleep(0.004)
+        finally:
+            self._close_ears()
         log.info("Analysis thread stopped")
+
+    # ---------------------------------------------------------------- ears wire
+
+    def _share(self) -> None:
+        """Publish the newest snapshot on the Ears wire, if sharing is on.
+
+        Never raises and never waits: whatever goes wrong with the shared block is
+        logged once, and analysis carries on as if sharing were off.
+        """
+        try:
+            if not self.ears_enabled:
+                if self._ears is not None:
+                    self._close_ears()
+                self._ears_next_try = 0.0  # switched back on: start at once
+                return
+            now = time.monotonic()
+            written = self.ring.total_written
+            if written != self._ears_seen:
+                self._ears_seen = written
+                self._ears_moved = now
+            if now - self._ears_moved > EARS_STALL_SECONDS:
+                # Capture stopped (a source of "" with no audio is this too, one tick later
+                # than the stamp: the stamp can also be briefly "" while a switch is still
+                # draining audio, which must not flap the block). Holding a silent
+                # block lets a second Ascolta take it after ABANDONED_MS, and then both
+                # would write when capture resumes:
+                # let go now, claim it again when audio comes back.
+                if self._ears is not None:
+                    self._close_ears()
+                return
+            snapshot = self._snapshot
+            if snapshot is self._ears_published or not snapshot.active:
+                return  # nothing new; and an idle Ascolta does not hold the block
+            original = snapshot
+            if not snapshot.detail_withheld and not self._source_still_allowed(snapshot):
+                # Consent was withdrawn, or the source changed, since the tick.
+                snapshot = dataclasses.replace(snapshot, detail_withheld=True, wave=_NO_WAVE)
+            if snapshot.detail_withheld and now - self._ears_last_publish < EARS_WITHHELD_SECONDS:
+                return
+            if written == self._ears_written:
+                # The samples have not moved: capture stopped (or has not started), and
+                # the snapshot is only the last audio again. Publishing it would keep
+                # the heartbeat fresh and tell readers a dead stream is live. Stay
+                # quiet, and the heartbeat goes stale: the ears read as off.
+                return
+            if self._ears is None:
+                if time.monotonic() < self._ears_next_try:
+                    return
+                try:
+                    self._ears = ears_wire.EarsPublisher(self.ears_name)
+                except ears_wire.EarsBusy as exc:
+                    # Another Ascolta is the ears; look again later, in case it quits.
+                    self._ears_next_try = time.monotonic() + EARS_RETRY_SECONDS
+                    if "busy" not in self._ears_logged:
+                        self._ears_logged.add("busy")
+                        log.warning("Not sharing analysis: %s", exc)
+                    return
+                log.info("Sharing analysis on the Ears wire (%s)", self.ears_name)
+            if self._ears.lost:
+                # Another process owns the block; do not write, look again later.
+                self._close_ears()
+                self._ears_next_try = time.monotonic() + EARS_RETRY_SECONDS
+                return
+            self._ears.publish(snapshot)
+            if self._ears.lost:
+                self._close_ears()
+                self._ears_next_try = time.monotonic() + EARS_RETRY_SECONDS
+                return
+            self._ears_published = original
+            self._ears_written = written
+            self._ears_last_publish = now
+        except Exception:
+            if "error" not in self._ears_logged:
+                self._ears_logged.add("error")
+                log.exception("Ears wire failed; analysis carries on without it")
+            self._close_ears()
+            self._ears_next_try = time.monotonic() + EARS_RETRY_SECONDS
+
+    def _source_still_allowed(self, snapshot: AnalysisSnapshot) -> bool:
+        stamp = snapshot.source_stamp
+        return (
+            isinstance(stamp, tuple)
+            and len(stamp) > 1
+            and self.wave_allowed(stamp[1])
+            and self.ring.source is stamp
+        )
+
+    def _close_ears(self) -> None:
+        publisher, self._ears = self._ears, None
+        self._ears_written = -1
+        if publisher is not None:
+            try:
+                publisher.close()
+            except Exception:
+                pass
+            log.info("Stopped sharing analysis on the Ears wire")
 
     def _tick(self) -> None:
         rate = int(self.ring.sample_rate)
@@ -354,14 +515,33 @@ class AnalysisEngine(threading.Thread):
 
             # ---- spectrum: newest window, as often as we can afford
             spectrum_dt = now - (self._last_spectrum or now - 0.016)
+            source = self.ring.source  # read before the samples: see below
             samples = self.ring.latest(self.fft_size, self._spectrum_buffer)
             if samples is None:
                 return
             self._last_spectrum = now
+            if source is not self._spectrum_source:
+                # A new source (the engine restamps the ring on every switch): the
+                # display ballistics and peak holds still carry the last source's
+                # spectrum, and must not be published as the new one's.
+                self._spectrum_source = source
+                self._spectrum.reset()
 
             rms = float(np.sqrt(np.mean(np.square(samples))))
             silent = rms < SILENCE_RMS
             rms_db = 20.0 * np.log10(max(rms, 1e-12))
+            # The newest samples, already read for the spectrum: no extra work for the
+            # capture thread, and a copy because the buffer is reused next tick. Only
+            # when the source may share them, and only if the source did not change
+            # while they were read (the engine restamps the ring on every switch).
+            wave = _NO_WAVE
+            allowed = (
+                self.ears_enabled
+                and self.wave_allowed(source[1])
+                and self.ring.source is source
+            )
+            if allowed:
+                wave = samples[-WAVE_SAMPLES:].copy()
 
             values = self._spectrum.analyse(samples, dt=max(1e-3, spectrum_dt))
 
@@ -489,6 +669,13 @@ class AnalysisEngine(threading.Thread):
                 cpu_ms=self._cost_ms,
                 scope=scope,
                 scope_building=scope_building,
+                wave=wave,
+                # Judged on the source alone, not on whether sharing is on now: sharing
+                # may be switched on before this snapshot is published.
+                detail_withheld=not (
+                    self.wave_allowed(source[1]) and self.ring.source is source
+                ),
+                source_stamp=source,
             )
 
     def _advance_onsets(self) -> None:
