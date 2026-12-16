@@ -28,11 +28,12 @@ SOURCE_INPUT = "input"        # a microphone or line input (PortAudio)
 class AnalysisRing:
     """Lock-free mono ring buffer holding the most recent `capacity` samples.
 
-    The writer publishes by incrementing a monotonically increasing sample counter after
-    the data is in place. The reader snapshots the counter, copies, then re-checks that
-    the region it copied has not been overwritten mid-copy (a "tear"). With one writer
-    and one reader this needs no locks, so the audio callback never blocks on the DSP
-    thread.
+    The writer publishes by incrementing a monotonically increasing sample counter
+    (`_written`) after the data is in place. It also sets `_reach`, how far the write in
+    progress may reach, BEFORE it copies. The reader snapshots `_written`, copies, then
+    checks `_reach` (not `_written`) to see that the region it copied was not overwritten
+    mid-copy (a "tear"). With one writer and one reader this needs no locks, so the audio
+    callback never blocks on the DSP thread.
 
     Contract:
         model:          stream, every sample ever passed to write(), in order
@@ -52,6 +53,12 @@ class AnalysisRing:
         self._capacity = int(capacity)
         self._buffer = np.zeros(self._capacity, dtype=np.float32)
         self._written = 0  # total samples ever written; int ops are atomic under the GIL
+        #: How far a write in progress may reach. Set BEFORE the samples are copied, so a reader
+        #: that checks it after its own copy sees a write that has started but not yet been
+        #: published in `_written`. NumPy releases the GIL inside a copy of more than a few
+        #: hundred elements (1-D or 2-D), so the writer's own copy can be half done while a
+        #: reader runs its check. After any write that returned normally it equals `_written`.
+        self._reach = 0
         self.sample_rate = 48000.0
         #: What kind of source is writing, as (epoch, kind): kind is SOURCE_LOOPBACK,
         #: SOURCE_BRIDGE, SOURCE_INPUT or "" (unknown, or switching). Rebound whole, so
@@ -76,18 +83,21 @@ class AnalysisRing:
 
         Contract:
             requires no write or read runs at the same time
-            updates  _buffer, written
+            updates  _buffer, written, and _reach (the concurrency counter, see `_reach` in
+                     __init__; after a call that returned normally it equals written)
             ensures  stream is empty, written == 0, _buffer is all zeros
         """
         self._buffer[:] = 0.0
         self._written = 0
+        self._reach = 0
 
     def write(self, samples: np.ndarray) -> None:
         """Append mono samples. Called from the audio thread; must not allocate.
 
         Contract:
             requires samples is 1-D (other dtypes are cast to float32 on store)
-            updates  _buffer, written
+            updates  _buffer, written, and _reach (the concurrency counter, see `_reach` in
+                     __init__; after a call that returned normally it equals written)
             ensures  stream = #stream + samples and the convention holds; an empty
                      samples changes nothing
         """
@@ -98,6 +108,7 @@ class AnalysisRing:
             # Keep the newest `capacity` samples where a later read expects them:
             # absolute index i lives at i % capacity.
             total = self._written + n
+            self._reach = total
             tail = samples[-self._capacity:]
             shift = total % self._capacity
             self._buffer[shift:] = tail[: self._capacity - shift]
@@ -105,6 +116,7 @@ class AnalysisRing:
             self._written = total  # published after the data, as the normal path does
             return
 
+        self._reach = self._written + n
         pos = self._written % self._capacity
         end = pos + n
         if end <= self._capacity:
@@ -159,7 +171,7 @@ class AnalysisRing:
             out[:split] = self._buffer[begin:]
             out[split:] = self._buffer[: count - split]
 
-        if self._written - start > self._capacity:
+        if self._reach - start > self._capacity:
             return None
         return out
 
@@ -200,7 +212,7 @@ class AnalysisRing:
             out[split:] = self._buffer[:end]
 
         # If the writer has lapped the region we just copied, the data is torn.
-        if self._written - start_written > self._capacity - count:
+        if self._reach - start_written > self._capacity - count:
             return None
         return out
 
@@ -231,6 +243,12 @@ class HistoryRing:
         self._channels = max(1, int(channels))
         self._buffer = np.zeros((self._capacity, self._channels), dtype=np.float32)
         self._written = 0
+        #: How far a write in progress may reach. Set BEFORE the samples are copied, so a reader
+        #: that checks it after its own copy sees a write that has started but not yet been
+        #: published in `_written`. NumPy releases the GIL inside a copy of more than a few
+        #: hundred elements (1-D or 2-D), so the writer's own copy can be half done while a
+        #: reader runs its check. After any write that returned normally it equals `_written`.
+        self._reach = 0
 
     @property
     def capacity(self) -> int:
@@ -249,7 +267,8 @@ class HistoryRing:
 
         Contract:
             requires block is 1-D (one channel) or 2-D (frames x channels)
-            updates  _buffer, written
+            updates  _buffer, written, and _reach (the concurrency counter, see `_reach` in
+                     __init__; after a call that returned normally it equals written)
             ensures  a block with no frames, or whose channel count is not `channels`, is
                      ignored without an error (nothing changes, so a wrong-width block is
                      lost silently); otherwise stream = #stream + block (cast to float32)
@@ -264,12 +283,14 @@ class HistoryRing:
             # Keep the newest `capacity` block where a later read expects them:
             # absolute index i lives at i % capacity.
             total = self._written + n
+            self._reach = total
             tail = block[-self._capacity:]
             shift = total % self._capacity
             self._buffer[shift:] = tail[: self._capacity - shift]
             self._buffer[:shift] = tail[self._capacity - shift:]
             self._written = total  # published after the data, as the normal path does
             return
+        self._reach = self._written + n
         pos = self._written % self._capacity
         end = pos + n
         if end <= self._capacity:
@@ -312,7 +333,7 @@ class HistoryRing:
             split = self._capacity - begin
             out[:split] = self._buffer[begin:]
             out[split:] = self._buffer[: count - split]
-        if self._written - start > self._capacity:
+        if self._reach - start > self._capacity:
             return None  # torn: the writer lapped us mid-copy
         return out
 
