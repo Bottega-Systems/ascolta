@@ -3,7 +3,8 @@
 Start Ascolta, pick a source (system audio is easiest) and play some music, then run
 this in a terminal. One line about ten times a second: level, the three loudest bands,
 chord, key, tempo, whether the waveform is shared (playback and the DAW bridge yes, a
-microphone only if allowed in Settings) and notes. "off" means nothing is publishing (Ascolta closed, not
+microphone only if allowed in Settings; "withheld" marks the slow, detail-free feed from
+a microphone or line input) and notes. "off" means nothing is publishing (Ascolta closed, not
 listening, or sharing switched off in Settings > Analysis > Other apps).
 
 Usage: python tools/ears_listen.py [--rate 10] [--seconds 0]   (0 = until Ctrl+C)
@@ -45,7 +46,8 @@ def describe(frame: EarsFrame) -> str:
     notes = " ".join(note_name(n.midi) for n in frame.notes) or "--"
     return (
         f"{frame.rms_db:6.1f} dB  bands {bands:<30}  chord {chord:<9} key {key:<4} "
-        f"bpm {tempo}  wave {'yes' if frame.wave_shared else 'no '}  notes {notes}"
+        f"bpm {tempo}  wave {'yes' if frame.wave_shared else 'no '}"
+        f"{'  withheld' if frame.detail_withheld else ''}  notes {notes}"
     )
 
 

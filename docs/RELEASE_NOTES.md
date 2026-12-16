@@ -12,25 +12,34 @@ It is on by default. To switch it off, open Settings, tick **Show advanced setti
 find **Other apps** on the Analysis tab. When Ascolta stops listening, the wire goes quiet
 within a second and readers see it as off.
 
-**The waveform, and your microphone.** The wire can also carry the last 1,024 samples of
-what Ascolta hears, refreshed about 190 times a second. Those windows overlap, so together
-they are the sound itself: a program on your PC could record it. So the waveform is shared
-when Ascolta is listening to your PC's own playback (system audio) or to a DAW channel
-through the plugin. That includes a microphone you route through either of them, such as
-Windows' "Listen to this device". From a microphone or line input that Ascolta opens
-directly, the waveform is withheld (all zeros) unless you tick **Share waveform of
-microphones and line inputs** in the same place. Recovering damaged settings from a backup
-always leaves that box unticked.
+**The sound detail, and your microphone.** The wire also carries the spectrum and the last
+1,024 samples of what Ascolta hears, once per new capture block: about 47 times a second at
+the default block of 1,024 samples at 48 kHz, more with smaller blocks. At 1,024 samples or
+fewer those windows overlap, so together they are the sound itself: a program on your PC
+could record it. Even the spectrum alone, at that rate, can drive a rough, buzzy copy of
+speech. So full detail is shared when Ascolta is listening to your PC's own playback
+(system audio) or to a DAW channel through the plugin. That includes a microphone you route
+through either of them, such as Windows' "Listen to this device". From a microphone or line
+input that Ascolta opens directly, unless you tick **Share sound detail from microphones
+and line inputs** in the same place, other programs get the key, chord, tempo, notes, a 12-note pitch
+summary (chroma) and level at most 4 times a second, with the spectrum and the waveform all zeros, and a flag
+saying the detail is withheld. Ticked means full detail, which could be turned back into
+recognisable sound. Recovering damaged settings from a backup always leaves that box
+unticked.
 
-**What the box does not cover.** Even without the waveform, the analysis is shared from
-every source, microphones included: about 31 band levels, 190 times a second. A program
-could turn those back into a rough sound of what the microphone hears, and it may be partly
-understandable. We have not had anyone listen to it yet, so this is a risk we know of, not
-one we measured. If that matters to you, switch sharing off. Whether microphone analysis
-should be shared less by default is still to be decided.
+**What that does not cover.** The slow feed still says what you play and roughly how loud.
+We measured the old default (31 band levels, about 190 a second at the 256-sample blocks
+used in the test, from a microphone) driving a noise vocoder: the loudness envelope of its
+output correlated 0.85 with the speech. The new default has no band levels to drive it,
+but the level alone still shows when someone is talking and roughly how loud, at about
+phrase resolution: rebuilt from the level at 4 a second (interpolated, lag corrected, the
+best of several simple tries), the envelope correlated 0.60 with the speech. That is a
+measure of loudness timing, not of intelligibility, which level alone already scores
+high on, so it does not rank privacy; nobody has listened to either yet. If even key, notes and level matter to you, switch
+sharing off.
 
 Checked automatically: `test_ears_wire` (the layout, the seqlock across processes, which
-sources share the waveform, switching devices without leaking microphone audio, staleness,
+sources share detail and how often, one writer at a time when capture stops and resumes, switching devices without leaking microphone audio, staleness,
 and the analysis thread).
 
 ## Known limits in 3.1

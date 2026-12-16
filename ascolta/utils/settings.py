@@ -64,10 +64,11 @@ class AnalysisSettings:
     #: Share the live analysis with other apps on this computer through shared
     #: memory, the Ears wire (ascolta.core.ears_wire). Nothing leaves the machine.
     share_ears: bool = True
-    #: Also share raw samples (the wire's 1,024-sample wave) when the source is a
-    #: microphone or line input. Off by default: at the wire's rate the windows
-    #: overlap and together are the whole audio stream. Playback (loopback) and the
-    #: DAW bridge always share it while share_ears is on.
+    #: Share full detail (spectrum and the wire's 1,024-sample wave) when the source is a
+    #: microphone or line input. Off by default: then those sources publish key, chord,
+    #: tempo, notes and level a few times a second and no spectrum or wave. Playback
+    #: (loopback) and the DAW bridge always share full detail while share_ears is on.
+    #: (The key keeps its old name: settings files exist.)
     share_mic_wave: bool = False
 
 

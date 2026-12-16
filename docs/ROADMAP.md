@@ -37,10 +37,10 @@ ready and its checks pass, not on a date.
 - **Planned, for 3.1:** the **Ears wire**: Ascolta shares its live analysis (spectrum,
   key, chord, tempo, notes) with other programs on the same PC through named shared memory
   (`ascolta/core/ears_wire.py`). On by default, with a switch in Settings. The raw
-  waveform goes out for system audio and the DAW bridge, and from a microphone or line
-  input only when "Share waveform of microphones and line inputs" is ticked (off by
-  default). The analysis itself still goes out from a microphone; whether that should be
-  throttled or gated is the Owner's to decide.
+  spectrum and waveform go out for system audio and the DAW bridge, and from a microphone
+  or line input only when "Share sound detail from microphones and line inputs" is ticked
+  (off by default); unticked, those sources send key, chord, tempo, notes, level and a
+  12-note pitch summary at most 4 a second, and no spectrum or waveform. That default is a conservative one, listed for the Owner to confirm.
 - **Planned:** a wider test suite and the fixes it turns up, so every pull request checks
   more of the program.
 - **Planned:** two real-time views beside the tuning scope: the **raw waveform**, and a

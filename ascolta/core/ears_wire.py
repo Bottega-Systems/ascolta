@@ -5,10 +5,24 @@ Ascolta is the ears. Once per analysis tick the DSP thread copies its latest
 programs on the same machine (visualisers, lighting, games) read it from there. The
 block holds the *latest* snapshot only, not a history: a reader that falls behind just
 sees a newer one. Nothing leaves the machine. The only raw audio in it is the last 1,024
-mono samples, for drawing an oscilloscope. The analysis is audio too, in a coarser form:
-from a microphone, the band levels at about 190 a second could be turned back into rough,
-possibly understandable sound, so it is not a privacy guarantee that the waveform is
-withheld.
+mono samples, for drawing an oscilloscope.
+
+A record goes out once per new capture block: about 47 a second at the default 1,024-sample
+block at 48 kHz, more with smaller blocks. The wave windows therefore overlap, and together
+they are the whole sound, only for blocks of 1,024 samples or fewer; with a bigger block
+the windows leave gaps. The band levels at that rate are audio too, in a coarser form, and
+a noise vocoder driven by them from a microphone follows speech (a reviewer measured an
+envelope correlation of 0.85 with the speech; the sound is a rough, buzzy copy, and how
+understandable it is has not been measured).
+
+So for the sources where the user has not agreed otherwise, detail is withheld. When the
+source is a microphone or line input (anything that is not the PC's own playback or the DAW
+bridge) and the user has not ticked "Share sound detail from microphones and line inputs",
+the producer sets record flag bit 5 ("detail withheld for privacy"), writes n_bands as 0 and every per-band
+field (spectrum, spectrum_peaks, spectrum_db, band_centres) and the wave as zeros, and
+publishes at most 4 records a second. Key, chord, tempo, notes, chroma and level still go
+out, a few times a second. A reader should treat bit 5 as "this is a slow, coarse feed"
+and not as an error.
 
 The layout is fixed. Little-endian throughout; floats are IEEE-754 f32 unless marked:
 
@@ -28,11 +42,15 @@ The layout is fixed. Little-endian throughout; floats are IEEE-754 f32 unless ma
     8    u64      frame, count of snapshots published by this producer
     16   u32      sample rate
     20   u32      flags: bit 0 active, 1 silent, 2 tempo locked, 3 key is minor,
-                  4 wave_shared (the wave below holds real samples)
+                  4 wave_shared (the wave below holds real samples),
+                  5 detail_withheld (a microphone or line input, not shared by the
+                  user: n_bands is 0, spectrum, peaks, dB, band_centres and wave are
+                  zero, and records come at most 4 a second)
     24   f32      rms_db (-120 when silent; never lower)
     28   f32      tuning_cents
     32   f32      cpu_ms
-    36   u32      n_bands, valid slots, at most 32 (31 by default; a larger band
+    36   u32      n_bands, valid slots, at most 32 (31 by default; 0 when detail is
+                  withheld; a larger band
                   setting is merged down by summing neighbours' power, never cut)
     40   f32x32   spectrum, 0..1 display level with ballistics
     168  f32x32   spectrum_peaks
@@ -57,7 +75,8 @@ The layout is fixed. Little-endian throughout; floats are IEEE-754 f32 unless ma
     800  f32x1024 wave: the last 1,024 mono samples the analysis saw, after the
                   preamp, oldest first. Filled only for the PC's own playback
                   (loopback), the DAW bridge, or a microphone when the user switched
-                  on "Share waveform of microphones and line inputs"; otherwise zeros, and flag bit 4 clear
+                  on "Share sound detail from microphones and line inputs"; otherwise
+                  zeros, and flag bit 4 clear
 
 Everything not listed is padding and stays zero. Changing any offset is a new version
 ('ASE2'), never an edit to this one.
@@ -82,6 +101,12 @@ On Windows a named mapping lives for as long as anyone holds a handle to it, so 
 reader can keep the block of a crashed Ascolta alive. A new producer therefore takes
 over an existing block when its owner is gone (dead pid, or the running flag clear),
 and leaves it alone while another live Ascolta owns it.
+
+One writer at a time. A producer whose capture has stopped for about 1.5 s closes its
+publisher (record zeroed, running flag cleared) and claims the block again when audio
+resumes, so it never sits on a silent block that a second Ascolta may take after
+ABANDONED_MS. And `publish` checks that the header's pid is still its own before every
+write: if another process has claimed the block it stops, rather than write into it.
 """
 
 from __future__ import annotations
@@ -123,6 +148,7 @@ FLAG_SILENT = 1 << 1
 FLAG_TEMPO_LOCKED = 1 << 2
 FLAG_KEY_MINOR = 1 << 3
 FLAG_WAVE_SHARED = 1 << 4
+FLAG_DETAIL_WITHHELD = 1 << 5
 
 # magic, version, header_size, record_size, sequence, heartbeat_ms, pid, flags
 _HEADER = struct.Struct("<4sIIIQQII")
@@ -349,8 +375,27 @@ class EarsPublisher:
             shm.close()
             raise
 
+    #: True once another process has claimed the block under us: we write nothing more.
+    lost = False
+
+    def _still_ours(self) -> bool:
+        if self.lost:
+            return False
+        if struct.unpack_from("<I", self._buf, 32)[0] != os.getpid():
+            self.lost = True
+            log.warning("Another process has taken the Ears block %s; not writing to it",
+                        self.name)
+            return False
+        return True
+
     def publish(self, snapshot) -> None:
-        """Write one `AnalysisSnapshot` into the block, under the seqlock."""
+        """Write one `AnalysisSnapshot` into the block, under the seqlock.
+
+        Writes nothing, and sets `lost`, if the header's pid is no longer ours: another
+        producer owns the block now, and two writers on one seqlock tear every read.
+        """
+        if not self._still_ours():
+            return
         self.frames += 1
         self._pack(snapshot)
         self._sequence += 1  # odd: mid-write
@@ -366,7 +411,8 @@ class EarsPublisher:
         r["timestamp"] = s.timestamp
         r["frame"] = self.frames
         r["sample_rate"] = max(0, int(s.sample_rate))
-        wave = getattr(s, "wave", None)
+        withheld = bool(getattr(s, "detail_withheld", False))
+        wave = None if withheld else getattr(s, "wave", None)
         wave_shared = wave is not None and len(wave) > 0
         r["flags"] = (
             (FLAG_ACTIVE if s.active else 0)
@@ -374,6 +420,7 @@ class EarsPublisher:
             | (FLAG_TEMPO_LOCKED if s.tempo.locked else 0)
             | (FLAG_KEY_MINOR if s.key.is_minor else 0)
             | (FLAG_WAVE_SHARED if wave_shared else 0)
+            | (FLAG_DETAIL_WITHHELD if withheld else 0)
         )
         r["rms_db"] = max(-120.0, float(s.rms_db))  # digital silence is -240 upstream
         r["tuning_cents"] = s.tuning_cents
@@ -382,11 +429,12 @@ class EarsPublisher:
         level, peaks, db, centres = merge_bands(
             s.spectrum, s.spectrum_peaks, s.spectrum_db, s.band_centres)
         n = len(db)
-        r["n_bands"] = n
-        r["spectrum"][:n] = level
-        r["spectrum_peaks"][:n] = peaks
-        r["spectrum_db"][:n] = db
-        r["band_centres"][:n] = centres
+        if not withheld:  # withheld: no bands at all, n_bands 0 and every band field zero
+            r["n_bands"] = n
+            r["spectrum"][:n] = level
+            r["spectrum_peaks"][:n] = peaks
+            r["spectrum_db"][:n] = db
+            r["band_centres"][:n] = centres
         chroma = np.asarray(s.chroma)
         if chroma.size == CHROMA_SLOTS:
             r["chroma"][:] = chroma
@@ -426,6 +474,8 @@ class EarsPublisher:
         if shm is None:
             return
         try:
+            if not self._still_ours():
+                raise OSError("the block is another producer's now")
             # Under the seqlock, so a reader that re-reads the header only when the
             # sequence moves still sees the producer go.
             self._sequence += 1
@@ -480,6 +530,7 @@ class EarsFrame:
     tempo_locked: bool
     key_is_minor: bool
     wave_shared: bool
+    detail_withheld: bool
     rms_db: float
     tuning_cents: float
     cpu_ms: float
@@ -537,6 +588,7 @@ def decode_record(raw: bytes | bytearray | memoryview, sequence: int = 0,
         tempo_locked=bool(flags & FLAG_TEMPO_LOCKED),
         key_is_minor=bool(flags & FLAG_KEY_MINOR),
         wave_shared=bool(flags & FLAG_WAVE_SHARED),
+        detail_withheld=bool(flags & FLAG_DETAIL_WITHHELD),
         rms_db=float(r["rms_db"]),
         tuning_cents=float(r["tuning_cents"]),
         cpu_ms=float(r["cpu_ms"]),

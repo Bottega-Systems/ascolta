@@ -288,20 +288,21 @@ effects depending on what you want to see.
 
 While Ascolta listens, it shares what it hears with other programs on the same computer
 (a visualiser, lights, a game): the spectrum, key, chord, tempo, notes and the last 1,024
-samples for an oscilloscope, fresh on every analysis frame. It goes through a
+samples for an oscilloscope, once per new capture block (about 47 times a second at the
+default block of 1,024 samples at 48 kHz, more with smaller blocks). It goes through a
 named block of shared memory, `AscoltaEars`, in a fixed format called the **Ears wire**;
 the layout is written out at the top of
 [`ascolta/core/ears_wire.py`](ascolta/core/ears_wire.py). Nothing is recorded or sent off
 the computer. Switch it off under **Settings > Analysis > Other apps** (shown with the
 advanced settings).
 
-The samples are shared for your PC's own playback and a DAW channel (a microphone you
-route through either of them included). From a microphone or line input that Ascolta
-opens directly they are withheld unless you tick **Share waveform of microphones and line
-inputs** there: at this rate the windows overlap, so together they are the sound itself.
-The analysis is shared from every source, though: with a microphone that is about 31 band
-levels, 190 times a second, which a program could turn back into rough, possibly
-understandable sound. Switch sharing off if that matters to you.
+Full detail (the spectrum and the samples) is shared for your PC's own playback and a DAW
+channel (a microphone you route through either of them included). From a microphone or
+line input that Ascolta opens directly, unless you tick **Share sound detail from
+microphones and line inputs** there, other programs get the key, chord, tempo, notes, a 12-note pitch
+summary (chroma) and level a few times a second (at most 4), and no spectrum and no waveform. Ticked means
+full detail, which could be turned back into recognisable sound. Switch sharing off
+altogether if that matters to you.
 
 To watch it, play some music with Ascolta listening and run
 `python tools/ears_listen.py` in a terminal.

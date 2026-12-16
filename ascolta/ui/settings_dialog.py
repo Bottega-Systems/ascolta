@@ -576,20 +576,19 @@ class SettingsDialog(QDialog):
         self.share_ears = QCheckBox("Share analysis with other apps (Ears wire)")
         self.share_ears.setChecked(analysis.share_ears)
         sharing.body.addWidget(self.share_ears)
-        self.share_mic_wave = QCheckBox("Share waveform of microphones and line inputs")
+        self.share_mic_wave = QCheckBox("Share sound detail from microphones and line inputs")
         self.share_mic_wave.setChecked(analysis.share_mic_wave)
         sharing.body.addWidget(self.share_mic_wave)
         self.share_mic_wave.setEnabled(self.share_ears.isChecked())
         self.share_ears.toggled.connect(self.share_mic_wave.setEnabled)
         sharing.body.addWidget(self._help(
             "Visualisers and other programs on this computer can read the spectrum, "
-            "key, chord, tempo and notes as Ascolta hears them, and the waveform of "
-            "what your PC plays or a DAW channel sends, including a microphone you "
-            "route through either. The waveform of an input Ascolta opens directly "
-            "(a microphone, a line input) is only shared if you tick the box: together "
-            "those samples are the sound itself. The spectrum and notes are still "
-            "shared from every source, and at this rate could be turned back into "
-            "rough sound, so switch sharing off if that matters. Nothing is sent off "
+            "key, chord, tempo, notes and waveform of what your PC plays or a DAW "
+            "channel sends, including a microphone you route through either. From a "
+            "microphone or line input that Ascolta opens directly, with the box "
+            "unticked, other programs get the key, chord, tempo, notes, a 12-note pitch "
+            "summary and level a few times a second, and no spectrum or waveform. Ticked means full detail, "
+            "which could be turned back into recognisable sound. Nothing is sent off "
             "this computer."))
         layout.addWidget(sharing)
         layout.addStretch(1)

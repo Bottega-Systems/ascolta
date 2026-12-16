@@ -42,17 +42,28 @@ The fifth thread is Qt's own. Nothing crosses these boundaries except:
 
 - three buffers, each with one producer and one consumer: two rings and one bounded queue,
 - one `AnalysisSnapshot` reference, rebound atomically under the GIL,
-- two plain attributes the UI sets for the Ears wire (share, and share the microphone
-  waveform), which the DSP thread reads,
+- two plain attributes the UI sets for the Ears wire (share, and share full detail from
+  microphones and line inputs), which the DSP thread reads,
 - one `collections.deque` of engine events, guarded by a short-lived lock.
 
 One thing leaves the process: when sharing is on, the DSP thread copies each new snapshot
 into the `AscoltaEars` shared-memory block (`core/ears_wire.py`, the Ears wire) for other
 programs to read. Only the DSP thread opens, writes and closes it; the UI sets two flags (share, and share
-the microphone waveform). Ascolta's own reader never writes to it, and nothing Ascolta does
+full detail from microphones and line inputs). Ascolta's own reader never writes to it, and nothing Ascolta does
 depends on what is in it (any program of the same user can map it read-write, so it is
-not a trust boundary). The DSP thread publishes only when new audio has arrived, so a
-stopped capture goes quiet and the heartbeat goes stale. The writer never waits for readers: a sequence counter (a
+not a trust boundary). The DSP thread publishes once per new capture block, so a
+stopped capture goes quiet and the heartbeat goes stale; after about 1.5 s without new
+audio it closes the block, and claims it again when audio resumes, so a second Ascolta
+never meets a silent block that is still held. `publish` also checks the header's pid is
+its own before each write. From a microphone or line input with the box unticked, the
+snapshot carries `detail_withheld` (judged from the source alone, and checked again
+against the ring's current stamp and the settings just before publishing, so a switch or an
+untick between the tick and the publish cannot let detail out): the packer sets `n_bands` to
+0, zeroes every per-band field and the wave, sets record flag bit 5, and the thread
+publishes at most 4 a second. The spectrum analyser is reset whenever the source stamp
+changes, so no earlier source's spectrum is published as the new one's; on screen, that
+reset also clears the bars' fall and peak holds at each switch. Withholding is done in
+the packer, so Ascolta's own display still gets the full snapshot. The writer never waits for readers: a sequence counter (a
 seqlock) lets a reader tell a torn copy from a whole one. A failure there is logged once
 and analysis carries on.
 

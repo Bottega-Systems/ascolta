@@ -617,7 +617,7 @@ def test_analysis_thread() -> None:
         check("frames arrive", first is not None and frame is not None and reader.on)
         if first is not None and frame is not None:
             rate = (frame.frame - first.frame) / max(1e-3, frame.timestamp - first.timestamp)
-            check("about one publish per analysis tick (30+ a second)", rate > 30,
+            check("one publish per new block of audio (30+ a second at this feed's block size)", rate > 30,
                   f"{rate:.0f} a second")
             check("active, not silent, at the stream's rate",
                   frame.active and not frame.silent and frame.sample_rate == RATE)
@@ -644,15 +644,22 @@ def test_analysis_thread() -> None:
         ):
             engine.ears_share_mic_wave = mic
             ring.set_source(kind)
-            time.sleep(0.25)
-            frame = reader.read()
+            # A withheld record waits up to 0.25 s after the last full-rate one, so wait
+            # for a record that matches the new source rather than sleeping a fixed time.
+            frame = None
+            give_up = time.monotonic() + 2.0
+            while time.monotonic() < give_up:
+                time.sleep(0.02)
+                frame = reader.read()
+                if frame is not None and frame.detail_withheld == (not expected):
+                    break
             shared = frame is not None and frame.wave_shared
             filled = frame is not None and bool(np.any(frame.wave))
             label = f"{kind or 'unknown source'}{' + mic setting' if mic else ''}"
             check(f"{label}: wave {'shared' if expected else 'withheld, all zeros'}",
                   shared == expected and filled == expected
                   and frame is not None and frame.wave.size == 1024
-                  and frame.active and frame.n_bands == 31,
+                  and frame.active and frame.n_bands == (31 if expected else 0),
                   f"bit 4 {shared}, samples {filled}")
         engine.ears_share_mic_wave = False
 
@@ -1072,6 +1079,355 @@ def test_device_switch_privacy() -> None:
           loud > 0, f"{loud} frames")
 
 
+# ---------------------------------- detail withheld from microphones and line inputs
+
+
+def _loud_noise_feed(ring: AnalysisRing, stop: threading.Event) -> None:
+    """Noisy, changing audio at 256-sample blocks in real time (4x the default block rate)."""
+    rng = np.random.default_rng(7)
+    started = time.perf_counter()
+    position = 0
+    while not stop.is_set():
+        t = (np.arange(256) + position) / RATE
+        block = 0.2 * np.sin(2 * np.pi * 440 * t) + 0.05 * rng.standard_normal(256)
+        ring.write(block.astype(np.float32))
+        position += 256
+        delay = started + position / RATE - time.perf_counter()
+        if delay > 0:
+            time.sleep(delay)
+
+
+def _privacy_run(kind: str, share_mic: bool, seconds: float = 3.0):
+    """Run the analysis thread on one kind of source. Returns (publishes a second, the
+    largest spectrum and wave value any reader saw, the flag, whether anything else
+    (level, notes) was published, frames read)."""
+    name = block_name("pv" + kind[:2] + ("t" if share_mic else "f"))
+    ring = AnalysisRing(RATE * 12)
+    ring.sample_rate = float(RATE)
+    engine = AnalysisEngine(ring, bands=31, fft_size=4096)
+    engine.ears_name = name
+    engine.ears_enabled = True
+    engine.ears_share_mic_wave = share_mic
+    ring.set_source(kind)
+    stamps: list[float] = []
+    original = ears_wire.EarsPublisher.publish
+
+    def counting(self, snapshot):
+        stamps.append(time.monotonic())
+        return original(self, snapshot)
+
+    ears_wire.EarsPublisher.publish = counting
+    stop_feed = threading.Event()
+    feeder = threading.Thread(target=_loud_noise_feed, args=(ring, stop_feed), daemon=True)
+    reader = ears_wire.EarsReader(name)
+    seen = {"spectrum": 0.0, "db": 0.0, "peaks": 0.0, "wave": 0.0, "flag": None,
+            "rms": None, "reads": 0}
+    engine.start()
+    feeder.start()
+    try:
+        end = time.monotonic() + seconds
+        time.sleep(1.0)
+        while time.monotonic() < end:
+            frame = reader.read()
+            if frame is not None and reader.on:
+                seen["reads"] += 1
+                seen["spectrum"] = max(seen["spectrum"], float(np.abs(frame.spectrum).max(initial=0.0)))
+                seen["peaks"] = max(seen["peaks"], float(np.abs(frame.spectrum_peaks).max(initial=0.0)))
+                seen["db"] = max(seen["db"], float(np.abs(frame.spectrum_db).max(initial=0.0)))
+                seen["wave"] = max(seen["wave"], float(np.abs(frame.wave).max(initial=0.0)))
+                seen["flag"] = frame.detail_withheld
+                seen["rms"] = frame.rms_db
+            time.sleep(0.01)
+    finally:
+        ears_wire.EarsPublisher.publish = original
+        stop_feed.set()
+        engine.stop()
+        engine.join(timeout=3.0)
+        feeder.join(timeout=2.0)
+        reader.close()
+    window = [s for s in stamps if s >= stamps[0] + 1.0] if stamps else []
+    rate = (len(window) - 1) / (window[-1] - window[0]) if len(window) > 2 else 0.0
+    return rate, seen
+
+
+def test_detail_withheld() -> None:
+    print("\n[microphones and line inputs: no spectrum, no wave, a few times a second]")
+    rate, seen = _privacy_run(SOURCE_INPUT, share_mic=False)
+    check("input, box unticked: the spectrum fields read zero",
+          seen["reads"] > 3 and seen["spectrum"] == 0.0 and seen["peaks"] == 0.0
+          and seen["db"] == 0.0, f"{seen}")
+    check("input, box unticked: the wave reads zero", seen["wave"] == 0.0, f"{seen['wave']}")
+    check("input, box unticked: the 'detail withheld' flag is set", seen["flag"] is True)
+    check("input, box unticked: level still goes out (not the -120 floor)",
+          seen["rms"] is not None and seen["rms"] > -100.0, f"{seen['rms']}")
+    check("input, box unticked: at most 4 publishes a second (with slack)",
+          0.5 < rate <= 4.6, f"{rate:.1f} a second")
+    rate, seen = _privacy_run(SOURCE_INPUT, share_mic=True)
+    check("input, box ticked: full detail, flag clear",
+          seen["spectrum"] > 0.0 and seen["db"] > 0.0 and seen["wave"] > 0.0
+          and seen["flag"] is False, f"{seen}")
+    check("input, box ticked: the full rate (30+ a second)", rate > 30.0, f"{rate:.0f} a second")
+    for kind in (SOURCE_LOOPBACK, SOURCE_BRIDGE):
+        rate, seen = _privacy_run(kind, share_mic=False)
+        check(f"{kind}, box unticked: unaffected (detail, wave, flag clear, full rate)",
+              seen["spectrum"] > 0.0 and seen["wave"] > 0.0 and seen["flag"] is False
+              and rate > 30.0, f"{seen} {rate:.0f} a second")
+
+
+
+# ------------------------------- consent changes and switches between tick and share
+
+
+def _manual_engine(tag: str, kind: str):
+    """An analysis engine driven by hand (`_tick`, `_share`): no thread, no timing."""
+    ring = AnalysisRing(RATE * 4)
+    ring.sample_rate = float(RATE)
+    ring.set_source(kind)
+    engine = AnalysisEngine(ring, bands=31, fft_size=4096)
+    engine.ears_name = block_name(tag)
+    return ring, engine
+
+
+def _tone_block(frequency: float, position: int, size: int = 1024) -> np.ndarray:
+    t = (np.arange(size) + position) / RATE
+    return (0.3 * np.sin(2 * np.pi * frequency * t)).astype(np.float32)
+
+
+def test_withheld_has_no_bands() -> None:
+    print("\n[a withheld record has no bands, so a reader that ignores bit 5 sees none]")
+    name = block_name("nb")
+    publisher = ears_wire.EarsPublisher(name)
+    reader = ears_wire.EarsReader(name)
+    try:
+        snap = dataclasses.replace(known_snapshot(), detail_withheld=True)
+        publisher.publish(snap)
+        frame = reader.read()
+        check("withheld: n_bands is 0 and the band arrays are empty",
+              frame is not None and frame.detail_withheld and frame.n_bands == 0
+              and frame.spectrum.size == 0 and frame.band_centres.size == 0,
+              str(None if frame is None else frame.n_bands))
+        publisher.publish(known_snapshot())
+        frame = reader.read()
+        check("not withheld: the bands are back", frame is not None and frame.n_bands == 31)
+    finally:
+        reader.close()
+        publisher.close()
+
+
+def test_switch_leaves_no_spectrum_residue() -> None:
+    print("\n[after a switch from a microphone, no microphone spectrum goes out]")
+    ring, engine = _manual_engine("sr", SOURCE_INPUT)
+    engine.ears_enabled = True
+    reader = ears_wire.EarsReader(engine.ears_name)
+    position = 0
+    try:
+        for _ in range(60):  # the microphone: 3 kHz, box unticked
+            ring.write(_tone_block(3000, position)); position += 1024
+            engine._tick(); engine._share()
+        ring.reset()
+        ring.set_source(SOURCE_LOOPBACK)  # what CaptureEngine does on a switch
+        worst = 0.0
+        full = 0
+        last = -1
+        for _ in range(30):
+            ring.write(_tone_block(200, position)); position += 1024
+            engine._tick(); engine._share()
+            frame = reader.read()
+            if frame is None or frame.frame == last or frame.detail_withheld:
+                continue
+            last = frame.frame
+            full += 1
+            k = int(np.argmin(np.abs(frame.band_centres - 3000)))
+            worst = max(worst, float(frame.spectrum[k]), float(frame.spectrum_peaks[k]))
+        check("the first full-detail records carry no 3 kHz from the microphone",
+              full > 5 and worst < 0.05, f"{full} records, worst 3 kHz level {worst:.3f}")
+    finally:
+        reader.close()
+        engine._close_ears()
+
+
+def test_consent_between_tick_and_share() -> None:
+    print("\n[consent changing between the analysis tick and the publish]")
+    rng = np.random.default_rng(0)
+
+    def noise() -> np.ndarray:
+        return (0.1 * rng.standard_normal(1024)).astype(np.float32)
+
+    # Sharing switched on after a microphone snapshot was made with it off.
+    ring, engine = _manual_engine("ca", SOURCE_INPUT)
+    reader = ears_wire.EarsReader(engine.ears_name)
+    try:
+        for _ in range(20):
+            ring.write(noise()); engine._tick(); engine._share()
+        ring.write(noise())
+        engine._tick()  # sharing is still off
+        engine.ears_enabled = True  # the UI thread, between _tick and _share
+        engine._share()
+        frame = reader.read()
+        check("a snapshot made with sharing off goes out withheld, with no bands",
+              frame is not None and frame.detail_withheld
+              and not np.any(frame.spectrum) and not np.any(frame.spectrum_db),
+              "no record" if frame is None else
+              f"withheld {frame.detail_withheld}, spectrum max {float(np.abs(frame.spectrum).max(initial=0.0)):.2f}")
+    finally:
+        reader.close()
+        engine._close_ears()
+
+    # The microphone box unticked after a full-detail snapshot with samples was made.
+    ring, engine = _manual_engine("cb", SOURCE_INPUT)
+    engine.ears_enabled = True
+    engine.ears_share_mic_wave = True
+    reader = ears_wire.EarsReader(engine.ears_name)
+    try:
+        for _ in range(20):
+            ring.write(noise()); engine._tick(); engine._share()
+        before = reader.read()
+        ring.write(noise())
+        engine._tick()
+        made = engine.latest()
+        engine.ears_share_mic_wave = False  # the user unticks it
+        engine._ears_last_publish = 0.0  # let a withheld record through the 4 a second limit
+        engine._share()
+        frame = reader.read()
+        check("the snapshot really carried samples (the test is live)", made.wave.size == 1024)
+        check("after the untick, that snapshot's samples and spectrum do not go out",
+              frame is not None and before is not None and frame.frame > before.frame
+              and frame.detail_withheld
+              and not np.any(frame.wave) and not np.any(frame.spectrum),
+              "no record" if frame is None else
+              f"frame {frame.frame}, withheld {frame.detail_withheld}, wave max "
+              f"{float(np.abs(frame.wave).max(initial=0.0)):.3f}")
+    finally:
+        reader.close()
+        engine._close_ears()
+
+# ------------------------------------------- two producers must never share one seqlock
+
+_SECOND_PRODUCER = """
+import os, sys, time
+sys.path.insert(0, sys.argv[1])
+from ascolta.core import ears_wire
+from ascolta.dsp.analyzer import AnalysisSnapshot
+p = ears_wire.EarsPublisher(sys.argv[2])
+print(os.getpid(), flush=True)  # a venv launcher has another pid than Popen.pid
+s = AnalysisSnapshot(active=True)
+end = time.monotonic() + float(sys.argv[3])
+while time.monotonic() < end:
+    p.publish(s)
+    time.sleep(0.02)
+p.close()
+"""
+
+
+def test_publish_checks_its_pid() -> None:
+    print("\n[a publisher never writes into a block another process has claimed]")
+    name = block_name("pp")
+    publisher = ears_wire.EarsPublisher(name)
+    held = shared_memory.SharedMemory(name=name)
+    try:
+        publisher.publish(known_snapshot())
+        before = struct.unpack_from("<Q", held.buf, 16)[0]
+        struct.pack_into("<I", held.buf, 32, os.getpid() + 1000)  # someone else's pid
+        record_before = bytes(held.buf[64:128])
+        publisher.publish(known_snapshot())
+        after = struct.unpack_from("<Q", held.buf, 16)[0]
+        check("the header's pid is not ours: nothing is written", before == after
+              and bytes(held.buf[64:128]) == record_before, f"{before} -> {after}")
+        check("and the publisher knows it lost the block", publisher.lost)
+        publisher.close()  # must not zero the other producer's block either
+        check("closing a lost publisher leaves the other's running flag alone",
+              struct.unpack_from("<I", held.buf, 36)[0] & 1 == 1)
+    finally:
+        held.close()
+
+
+def test_two_writers() -> None:
+    print("\n[capture stopped past ABANDONED_MS, a second Ascolta claims, the first resumes]")
+    name = block_name("tw")
+    ring = AnalysisRing(RATE * 12)
+    ring.sample_rate = float(RATE)
+    engine = AnalysisEngine(ring, bands=31, fft_size=4096)
+    engine.ears_name = name
+    engine.ears_enabled = True
+    ring.set_source(SOURCE_LOOPBACK)
+    ours = {"after_claim": 0}
+    claimed = threading.Event()
+    original = ears_wire.EarsPublisher.publish
+
+    def counting(self, snapshot):
+        if claimed.is_set():
+            ours["after_claim"] += 1
+        return original(self, snapshot)
+
+    ears_wire.EarsPublisher.publish = counting
+    stop_feed = threading.Event()
+    feeder = threading.Thread(target=_feed_tone, args=(ring, stop_feed), daemon=True)
+    engine.start()
+    feeder.start()
+    watcher = ears_wire.EarsReader(name)  # holds the mapping, as a visualiser would
+    second, second_pid = None, 0
+    backwards, last, pids = 0, 0, set()
+    shm = None
+
+    def watch(seconds: float) -> None:
+        nonlocal shm, backwards, last
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            try:
+                if shm is None:
+                    shm = shared_memory.SharedMemory(name=name)
+                seq = struct.unpack_from("<Q", shm.buf, 16)[0]
+                if seq < last:
+                    backwards += 1
+                last = seq
+                pid = struct.unpack_from("<I", shm.buf, 32)[0]
+                if claimed.is_set():
+                    pids.add(pid)
+                elif second_pid and pid == second_pid:
+                    claimed.set()
+            except (FileNotFoundError, ValueError):
+                pass
+            time.sleep(0.001)
+
+    try:
+        watch(1.5)
+        check("setup: the first producer is on", watcher.read() is not None and watcher.on)
+        stop_feed.set()
+        feeder.join(timeout=2.0)
+        ring.set_source("")  # Stop pressed; the Ascolta stays open
+        watch((ears_wire.ABANDONED_MS + 1000) / 1000.0)
+        second = subprocess.Popen([sys.executable, "-c", _SECOND_PRODUCER, str(ROOT), name, "5"],
+                                  stdout=subprocess.PIPE, text=True)
+        second_pid = int(second.stdout.readline())  # printed once it holds the block
+        for _ in range(100):  # until the second producer has claimed the block
+            watch(0.1)
+            if claimed.is_set():
+                break
+        check("setup: the second producer claimed the abandoned block", claimed.is_set())
+        watch(1.0)
+        stop_feed.clear()
+        ring.set_source(SOURCE_LOOPBACK)  # capture resumes
+        feeder = threading.Thread(target=_feed_tone, args=(ring, stop_feed), daemon=True)
+        feeder.start()
+        watch(3.0)
+    finally:
+        ears_wire.EarsPublisher.publish = original
+        stop_feed.set()
+        engine.stop()
+        engine.join(timeout=3.0)
+        feeder.join(timeout=2.0)
+        if second is not None:
+            second.wait(timeout=15)
+        watcher.close()
+        if shm is not None:
+            shm.close()
+    check("the sequence never went backwards", backwards == 0, f"{backwards} times")
+    check("only the second producer's pid wrote after it claimed",
+          bool(second_pid) and pids == {second_pid}, f"{pids} (second {second_pid})")
+    check("the first producer wrote nothing after the claim", ours["after_claim"] == 0,
+          f"{ours['after_claim']} publishes")
+
+
 # ------------------------------------------------------ a recovery is not a consent
 
 
@@ -1125,6 +1481,12 @@ def main() -> int:
     test_merge_cost()
     test_settings_recovery()
     test_device_switch_privacy()
+    test_detail_withheld()
+    test_withheld_has_no_bands()
+    test_switch_leaves_no_spectrum_residue()
+    test_consent_between_tick_and_share()
+    test_publish_checks_its_pid()
+    test_two_writers()
     test_capture_stops()
     test_publish_only_new_audio()
     test_analysis_thread()

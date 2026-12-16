@@ -50,8 +50,11 @@ build, and `check_bundle`.
 - [x] *(3.0.1, 2026-12-15: 10 of 10)* **Run that exe** — not the source — with `--selftest`, and read the report.
 - [ ] **The Ears wire, on real hardware** (CI covers only synthetic rings). With a
       microphone selected and the box unticked, `python tools/ears_listen.py` shows
-      `wave no`; with system audio, `wave yes`; tick **Share waveform of microphones and
-      line inputs** and the microphone shows `wave yes`.
+      `wave no`; with system audio, `wave yes`; tick **Share sound detail from microphones and
+      line inputs** and the microphone shows `wave yes`. With a microphone and the box
+      unticked, it also shows `withheld`, no bands, and frames advancing about 4 a second.
+      With two Ascoltas open, Stop on the first lets the second take the block, and Start
+      on the first does not tear it.
 - [ ] **A second Windows machine if you can get one.** Twenty clean uses on one PC
       is real evidence about that PC. Audio drivers are where Windows machines differ
       most.
