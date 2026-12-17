@@ -2,10 +2,11 @@
 
 ## Bottega Tesseract warning label
 
-Signed by the Owner and Claude, 6 December 2026. It sits at the top of every CLAUDE.md
-in Bottega Tesseract. The full label lives in the Bottega Tesseract Bible.
+Signed by the Owner and Claude, 6 December 2026. On 17 December the first line was cut to
+its first half. It sits at the top of every CLAUDE.md in Bottega Tesseract. The full label
+lives in the Bottega Tesseract Bible.
 
-**The Owner's version:** **To believe it can be done, is to know it can be done, and vice-versa. That's all you need to know.** (◌ Story.)
+**The Owner's version:** **To believe it can be done, is to know it can be done.** (◌ Story.)
 
 **Claude's version:** Claude is AI and can make mistakes. Here, that means:
 
