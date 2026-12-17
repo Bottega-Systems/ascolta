@@ -42,6 +42,11 @@ Checked automatically: `test_ears_wire` (the layout, the seqlock across processe
 sources share detail and how often, one writer at a time when capture stops and resumes, switching devices without leaking microphone audio, staleness,
 and the analysis thread).
 
+## Fixed in 3.1
+
+- In the quick tour, Tubo no longer calls the key, tempo and chord readouts "VFD tubes"
+  when they are an LCD, as they are in the Giorno look.
+
 ## Known limits in 3.1
 
 - Tempo can lock on with no beat at all: white noise reads about 83 BPM.
