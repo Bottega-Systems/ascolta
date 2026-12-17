@@ -30,7 +30,7 @@ CAP = 300
 # What must open CLAUDE.md, in this order, within the first lines.
 LABEL_HEAD = "## Bottega Tesseract warning label"
 LABEL_PARTS = (
-    "To believe it can be done, is to know it can be done, and vice-versa.",
+    "To believe it can be done, is to know it can be done.",
     "Claude is AI and can make mistakes.",
 )
 LABEL_WITHIN = 40  # lines
