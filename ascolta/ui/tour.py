@@ -30,7 +30,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from .theme import ui_font
-from .widgets import tubo
+from .widgets import lcd, tubo
 
 TUBO_W, TUBO_H = 118, 168
 BUBBLE_W = 390
@@ -42,6 +42,8 @@ def _stops(win) -> list[tuple[str, str, list]]:
     keys = win.settings.hotkeys
     reach = f"{win.catch_seconds:.0f}"
     officina = win.palette_.style == "officina"
+    # The readouts are VFD tubes unless an LCD is showing (Giorno's own, or one picked).
+    tubes = lcd.active() is None
 
     def up(widget, levels=1):
         for _ in range(levels):
@@ -79,8 +81,9 @@ def _stops(win) -> list[tuple[str, str, list]]:
          "BARS is the spectrum. SCOPE shows the notes as a tuning scope, octave by "
          "octave.", [win.analyser_stack]),
         ("Key, tempo, chord",
-         "Read live, in my cousins the VFD tubes. A small m means minor: F♯m is "
-         "F-sharp minor.",
+         ("Read live, in my cousins the VFD tubes. " if tubes else
+          "Read live, on an LCD: my VFD cousins have the day off. ")
+         + "A small m means minor: F♯m is F-sharp minor.",
          [win.key_display.parentWidget(), win.bpm_display.parentWidget(),
           win.chord_display.parentWidget(), win.notes_display.parentWidget()]),
         ("Your takes",

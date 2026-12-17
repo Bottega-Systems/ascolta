@@ -279,6 +279,13 @@ def main() -> int:
         pump(app, 5)
         tour = window.tour
         stops = len(tour._stops)
+        # The truth is what the key readout draws, not the setting the tour reads.
+        readouts = next(text for title, text, _ in tour._stops if title == "Key, tempo, chord")
+        vfd = window.key_display.display_style() is None
+        check(f"{look}: its own display ({'VFD' if vfd else 'LCD'})", vfd == (look != "giorno"))
+        check(f"{look}: Tubo names the readouts as they are ({'VFD' if vfd else 'LCD'})",
+              ("in my cousins the VFD tubes" in readouts) == vfd and ("LCD" in readouts) != vfd,
+              readouts)
         spots = 0
         for index in range(stops):
             tour._show_stop(index, animate=False)
