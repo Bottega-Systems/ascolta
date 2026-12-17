@@ -82,7 +82,7 @@ def _stops(win) -> list[tuple[str, str, list]]:
          "octave.", [win.analyser_stack]),
         ("Key, tempo, chord",
          ("Read live, in my cousins the VFD tubes. " if tubes else
-          "Read live, on a printed LCD: my VFD cousins have the day off. ")
+          "Read live, on an LCD: my VFD cousins have the day off. ")
          + "A small m means minor: F♯m is F-sharp minor.",
          [win.key_display.parentWidget(), win.bpm_display.parentWidget(),
           win.chord_display.parentWidget(), win.notes_display.parentWidget()]),
