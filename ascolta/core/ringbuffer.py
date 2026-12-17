@@ -36,10 +36,14 @@ class AnalysisRing:
     callback never blocks on the DSP thread.
 
     Contract:
-        model:          stream, every sample ever passed to write(), in order
-        convention:     capacity >= 1; for every i in [max(0, written - capacity), written):
+        model:          stream, every sample ever passed to write(), in order; forgotten,
+                        how many samples at the start of stream forget() has put out of
+                        reach
+        convention:     capacity >= 1; 0 <= forgotten <= written; for every i in
+                        [max(0, written - capacity), written):
                         _buffer[i % capacity] is stream[i] as float32 (NaN included)
-        correspondence: the ring stands for stream[max(0, written - capacity) : written]
+        correspondence: the ring stands for
+                        stream[max(forgotten, written - capacity) : written]
         The clauses on each method describe a call that no other call overlaps. A torn
         read is concurrency: it stays with the threaded tests.
     """
@@ -48,7 +52,8 @@ class AnalysisRing:
         """Contract:
         requires capacity >= 1 (capacity 0 divides by zero on the first write; the
                  engine passes seconds x rate)
-        ensures  stream is empty, written == 0, _buffer is all zeros, sample_rate == 48000.0
+        ensures  stream is empty, written == 0, forgotten == 0, _buffer is all zeros,
+                 sample_rate == 48000.0
         """
         self._capacity = int(capacity)
         self._buffer = np.zeros(self._capacity, dtype=np.float32)
@@ -59,6 +64,9 @@ class AnalysisRing:
         #: hundred elements (1-D or 2-D), so the writer's own copy can be half done while a
         #: reader runs its check. After any write that returned normally it equals `_written`.
         self._reach = 0
+        #: Samples before this absolute index are out of reach: see forget(). Only ever
+        #: set to a value `_written` has already had, in one store.
+        self._forgotten = 0
         self.sample_rate = 48000.0
         #: What kind of source is writing, as (epoch, kind): kind is SOURCE_LOOPBACK,
         #: SOURCE_BRIDGE, SOURCE_INPUT or "" (unknown, or switching). Rebound whole, so
@@ -79,17 +87,41 @@ class AnalysisRing:
         return self._written
 
     def reset(self) -> None:
-        """Forget everything written.
+        """Forget everything written, and start counting from zero again.
+
+        Not for a ring that is in use: it wipes the buffer and moves the counters back
+        in three steps, so a read at the same time can be handed the wiped samples as
+        audio, and a write at the same time can put the old count back over a wiped
+        buffer. To drop the past of a live ring (a change of source), use forget().
 
         Contract:
             requires no write or read runs at the same time
-            updates  _buffer, written, and _reach (the concurrency counter, see `_reach` in
-                     __init__; after a call that returned normally it equals written)
-            ensures  stream is empty, written == 0, _buffer is all zeros
+            updates  _buffer, written, forgotten, and _reach (the concurrency counter, see
+                     `_reach` in __init__; after a call that returned normally it equals
+                     written)
+            ensures  stream is empty, written == 0, forgotten == 0, _buffer is all zeros
         """
         self._buffer[:] = 0.0
         self._written = 0
         self._reach = 0
+        self._forgotten = 0
+
+    def forget(self) -> None:
+        """Put everything written so far out of reach of latest() and read_range().
+
+        Safe while the writer and the reader are running, which reset() is not: it is one
+        store of one counter. Nothing is wiped and `written` does not move, so a reader
+        never sees its position in the stream go backwards and is never handed samples
+        the stream did not hold. A read that began before the call may still return the
+        old samples; every read that begins after it returns None until enough has been
+        written since. A block the writer is in the middle of writing when this runs
+        counts as written after it, and stays readable.
+
+        Contract:
+            updates  forgotten
+            ensures  forgotten == written; stream, written and _buffer are unchanged
+        """
+        self._forgotten = self._written
 
     def write(self, samples: np.ndarray) -> None:
         """Append mono samples. Called from the audio thread; must not allocate.
@@ -141,8 +173,8 @@ class AnalysisRing:
                      returns unwritten zeros mixed with real samples, not None);
                      out is None or a 1-D float32 array
             updates  out, whenever the range is not refused up front
-            ensures  None if count <= 0 or count > capacity, if start + count > written
-                     or if start < written - capacity; otherwise
+            ensures  None if count <= 0 or count > capacity, if start + count > written,
+                     if start < written - capacity or if start < forgotten; otherwise
                      stream[start : start + count] as float32, in out itself when
                      out.shape[0] == count and in a new array when it is not
 
@@ -156,7 +188,7 @@ class AnalysisRing:
 
         end = start + count
         written = self._written
-        if end > written or start < written - self._capacity:
+        if end > written or start < written - self._capacity or start < self._forgotten:
             return None
 
         if out is None or out.shape[0] != count:
@@ -183,10 +215,10 @@ class AnalysisRing:
         Contract:
             requires 0 <= count <= capacity (count > capacity raises ValueError; a
                      negative count fails inside numpy), out is None or a 1-D float32 array
-            updates  out, whenever written >= count
-            ensures  None if written < count, otherwise stream[written - count : written],
-                     in out itself when out.shape[0] == count and in a new array when
-                     it is not
+            updates  out, whenever written - forgotten >= count
+            ensures  None if written - forgotten < count, otherwise
+                     stream[written - count : written], in out itself when
+                     out.shape[0] == count and in a new array when it is not
 
         Outside the contract: a writer running at the same time can make this return None
         (a torn read); tools/test_w1_core_ringbuffer.py checks that with threads.
@@ -196,7 +228,7 @@ class AnalysisRing:
             raise ValueError("requested more samples than the ring holds")
 
         start_written = self._written
-        if start_written < count:
+        if start_written - self._forgotten < count:
             return None
 
         if out is None or out.shape[0] != count:

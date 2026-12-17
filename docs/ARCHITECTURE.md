@@ -84,6 +84,12 @@ Analysis genuinely does not care about old audio — it only ever wants the newe
 The recording very much does, so its queue is bounded and its drops are surfaced in the
 Stream Health panel instead of vanishing.
 
+On a change of source the engine does not wipe the `AnalysisRing`: the new stream's thread
+is already writing it and the DSP thread is reading it. It calls `forget()`, one store of
+one counter, which puts everything written so far out of reach of both read methods. The
+sample counter never goes backwards, and once the ring carries the new source's stamp,
+what can be read from it is the new source's audio alone.
+
 ### Catch
 
 The capture thread also writes every block, after the gain stage, into a third buffer,

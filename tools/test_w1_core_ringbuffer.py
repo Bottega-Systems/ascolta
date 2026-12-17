@@ -103,6 +103,53 @@ def test_analysis_ring() -> None:
           f"_reach {ring._reach}")
 
 
+def test_analysis_ring_forget() -> None:
+    # forget() is what the engine calls on a change of source, while both other threads
+    # run: the past goes out of reach, and the sample counter keeps counting.
+    print("AnalysisRing.forget")
+    ring = AnalysisRing(100)
+    ring.write(ramp(0, 30))
+    ring.forget()
+    check("forget() leaves the sample counter where it was", ring.total_written == 30)
+    check("after forget() nothing written before it can be read",
+          ring.latest(1) is None and ring.read_range(20, 5) is None
+          and ring.read_range(29, 1) is None)
+    ring.write(ramp(30, 10))
+    check("latest() returns what was written since, and no more",
+          np.array_equal(ring.latest(10), ramp(30, 10)) and ring.latest(11) is None)
+    check("read_range() returns what was written since, and refuses a range that starts "
+          "before it",
+          np.array_equal(ring.read_range(30, 10), ramp(30, 10))
+          and ring.read_range(29, 5) is None)
+    ring.write(ramp(40, 150))  # past the wrap: the forgotten samples are overwritten anyway
+    check("once the ring has wrapped past the forgotten samples it reads as usual",
+          np.array_equal(ring.latest(100), ramp(90, 100))
+          and np.array_equal(ring.read_range(90, 100), ramp(90, 100)))
+    ring.forget()
+    ring.reset()
+    ring.write(ramp(0, 5))
+    check("reset() clears what forget() set", np.array_equal(ring.latest(5), ramp(0, 5)))
+
+    # With a writer thread: every 8th read forgets first. No read may then begin before
+    # the forgotten mark, and none may be torn.
+    ring = AnalysisRing(4096)
+    state = {"calls": 0, "mark": 0}
+
+    def read(ring):
+        state["calls"] += 1
+        if state["calls"] % 8 == 0:
+            ring.forget()
+            state["mark"] = ring._forgotten
+        before = ring.total_written
+        got = ring.latest(512)
+        after = ring.total_written
+        return None if got is None else (got, max(before - 512, state["mark"]), after - 512)
+
+    reads, torn, refused = _hammer(ring, 256, _wrapped_ramp, read)
+    check("under a writer thread, no read reaches back past forget() and none is torn",
+          reads > 50 and torn == 0, f"{torn} bad of {reads} reads, {refused} refused")
+
+
 def test_analysis_ring_ranges() -> None:
     print("AnalysisRing.read_range")
     ring = AnalysisRing(64)
@@ -408,6 +455,7 @@ def test_block_queue() -> None:
 
 def main() -> int:
     test_analysis_ring()
+    test_analysis_ring_forget()
     test_analysis_ring_ranges()
     test_analysis_ring_tear()
     test_read_range_tear()
